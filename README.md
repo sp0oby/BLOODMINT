@@ -35,7 +35,13 @@ Fork it, edit one file, and get a static mint page you can host anywhere. The pa
 
 ## Quick start
 
-1. Install Blood `0.0.30`, plus Clang and `wasm-ld` (part of LLVM's `lld`):
+1. Install Clang and `wasm-ld`, then Blood `0.0.30`:
+
+   | You're on | First |
+   | --- | --- |
+   | Ubuntu 24.04 or newer | `sudo apt install clang lld` |
+   | Mac with Apple silicon, macOS 15 or newer | `xcode-select --install`, then `brew install lld` |
+   | Windows | Blood's own Windows version is experimental. Install Ubuntu with `wsl --install`, then follow the Ubuntu line inside it |
 
    ```sh
    curl -fsSL https://blood-lang.org/install.sh | sh
@@ -132,7 +138,7 @@ If you need art first, [BloodLips](https://github.com/sp0oby/BLOODLIPS) turns la
 
 ### 1. Deploy a contract
 
-`contracts/` has a small ERC-721 built on OpenZeppelin, with an allowlist phase, a public phase and a limit per wallet. Edit the values in `contracts/script/Deploy.s.sol`, then, with [Foundry](https://getfoundry.sh):
+`contracts/` has a small ERC-721 built on OpenZeppelin, with an allowlist phase, a public phase and a limit per wallet. Edit the name, supply, prices and limit in `contracts/script/Deploy.s.sol`. If your art came from BloodLips, paste the hash from `build/provenance.txt` there too, with `0x` in front. Then, with [Foundry](https://getfoundry.sh):
 
 ```sh
 cd contracts
@@ -175,7 +181,13 @@ The page reads the art through the `gateway` in `drop.blood`. The public one can
 
 ### 4. Set the allowlist
 
-Put one address per line in `allowlist.txt` and run `blood run -- check`. Store the root it prints with `setMerkleRoot`. The list is published with the page, so visitors can read it.
+Put one address per line in `allowlist.txt` and run `blood run -- check`. Store the root it prints:
+
+```sh
+cast send CONTRACT "setMerkleRoot(bytes32)" ROOT --rpc-url YOUR_RPC --account deployer
+```
+
+If you change the list, do both again. The list is published with the page, so visitors can read it.
 
 ### 5. Upload
 
@@ -183,7 +195,31 @@ Run `blood run -- build` and upload `dist/` to any static host. If your host let
 
 ### 6. Open the mint
 
-Call `setPhase(1)` for the allowlist, `setPhase(2)` for the public and `setPhase(0)` to close.
+```sh
+cast send CONTRACT "setPhase(uint8)" 2 --rpc-url YOUR_RPC --account deployer
+```
+
+`1` opens it for the allowlist, `2` for everyone, and `0` closes it. The page follows within seconds.
+
+### 7. Take out the money
+
+What people pay stays in the contract until the owner moves it:
+
+```sh
+cast send CONTRACT "withdraw(address)" YOUR_ADDRESS --rpc-url YOUR_RPC --account deployer
+```
+
+It sends everything to that address. Check the address first, because it can't be undone.
+
+### Other things the owner can do
+
+They all go through `cast send CONTRACT ... --rpc-url YOUR_RPC --account deployer`:
+
+| | |
+| --- | --- |
+| `"reserve(address,uint256)" ADDRESS 10` | Mint some to yourself or your team for free |
+| `"setPrices(uint256,uint256)" $(cast to-wei 0.02) $(cast to-wei 0.01)` | Change the public and allowlist price |
+| `"lockMetadata()"` | Fix the metadata address for good |
 
 ### Bring your own contract
 
