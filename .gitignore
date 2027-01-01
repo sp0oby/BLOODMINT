@@ -1,4 +1,5 @@
 /dist/
+/dist-owner/
 /bloodmint
 /contracts/lib/
 /contracts/out/

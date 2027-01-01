@@ -7,6 +7,49 @@ pub struct Contract { at: blood3.Address }
 
 pub fn at(address: blood3.Address) -> Contract { Contract { at: address } }
 
+@derive(Eq, Show)
+pub struct Setup {
+    name: str,
+    symbol: str,
+    max_supply: uint.U256,
+    max_per_wallet: uint.U256,
+    provenance: Vec<u8>,
+    owner: blood3.Address,
+    price: uint.U256,
+    allowlist_price: uint.U256,
+    merkle_root: Vec<u8>,
+    royalty_to: blood3.Address,
+    royalty: uint.U256,
+}
+
+fn Setup.into_value(s: Setup) -> blood3.Value {
+    .Many { v: [blood3.of_text(s.name), blood3.of_text(s.symbol), blood3.Value.Number { v: s.max_supply }, blood3.Value.Number { v: s.max_per_wallet }, blood3.Value.Bytes { v: s.provenance.clone() }, blood3.Value.Address { v: s.owner }, blood3.Value.Number { v: s.price }, blood3.Value.Number { v: s.allowlist_price }, blood3.Value.Bytes { v: s.merkle_root.clone() }, blood3.Value.Address { v: s.royalty_to }, blood3.Value.Number { v: s.royalty }] }
+}
+
+fn Setup.from_value(v: blood3.Value) -> Setup fails { blood3.BadData } {
+    let all = blood3.as_many(v)?
+    if all.len() != 11 { fail blood3.BadData {} }
+    let name = blood3.as_text(all[0])?
+    let symbol = blood3.as_text(all[1])?
+    let max_supply = blood3.as_u256(all[2])?
+    let max_per_wallet = blood3.as_u256(all[3])?
+    let provenance = blood3.as_bytes(all[4])?
+    let owner = blood3.as_address(all[5])?
+    let price = blood3.as_u256(all[6])?
+    let allowlist_price = blood3.as_u256(all[7])?
+    let merkle_root = blood3.as_bytes(all[8])?
+    let royalty_to = blood3.as_address(all[9])?
+    let royalty = blood3.as_u256(all[10])?
+    Setup { name, symbol, max_supply, max_per_wallet, provenance, owner, price, allowlist_price, merkle_root, royalty_to, royalty }
+}
+
+/// `constructor((string,string,uint256,uint256,bytes32,address,uint256,uint256,bytes32,address,uint96))`
+///
+/// A new contract. `code` is its bytecode, from `forge inspect NAME bytecode`.
+pub fn deploy(code: Vec<u8>, s: Setup) -> blood3.Write {
+    blood3.create(code, [.Tuple { of: [.Text, .Text, .Uint { bits: 256 }, .Uint { bits: 256 }, .Fixed { size: 32 }, .Address, .Uint { bits: 256 }, .Uint { bits: 256 }, .Fixed { size: 32 }, .Address, .Uint { bits: 96 }] }], [Setup.into_value(s)])
+}
+
 /// `acceptOwnership() nonpayable`
 pub fn Contract.accept_ownership(c: Contract) -> blood3.Write {
     blood3.Write { to: c.at, data: blood3.call_data("acceptOwnership()", [], []), value: uint.U256.ZERO }

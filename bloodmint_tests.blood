@@ -76,3 +76,18 @@ test "a whole mint, with no browser" {
     for _ in 0..3u64 { s.press("more") }
     assert s.html().contains("Mint 1")
 }
+
+test "a gallery file is read whole or not at all" {
+    let good = "{\"name\":\"T\",\"image\":\"ipfs://cid/{id}.png\",\"first\":1,\"traits\":[{\"name\":\"Hat\",\"values\":[\"Red\",\"Blue\"]}],\"names\":{\"2\":\"Odd\"},\"tokens\":[[2,0],[1,1],[2,0]]}"
+    let .Some(b) = read_book(good) else { fail std.NotFound {} }
+    assert b.all.len() == 3 && b.traits[0].counts == [2, 1] && b.title(1) == "Odd" && b.title(2) == "T #3"
+    let look = Browse.new()
+    look.picks = [1]
+    look.book = .Some(move b)
+    assert look.fits() == [0, 2]
+    look.picks = [0]
+    look.order = .Rarity
+    assert look.fits() == [1, 0, 2]
+    for bad in ["", "[]", "{}", good.replace("[1,1]", "[1,2]"), good.replace("[1,1]", "[1]"), good.replace("[1,1]", "[1,-1]"), good.replace("[1,1]", "7"), good.replace("\"first\":1", "\"first\":99999999999")] { assert read_book(bad) is .None }
+    assert share(0, 3) == "under 0.1%" && share(1, 3) == "33.3%" && share(3, 3) == "100.0%"
+}

@@ -19,10 +19,21 @@ contract Deploy is Script {
 
     function run() external {
         vm.startBroadcast();
-        Mint drop = new Mint(NAME, SYMBOL, MAX_SUPPLY, MAX_PER_WALLET, PROVENANCE, msg.sender);
-        drop.setPrices(PRICE, ALLOWLIST_PRICE);
-        drop.setRoyalty(ROYALTY_TO == address(0) ? msg.sender : ROYALTY_TO, ROYALTY);
-        if (MERKLE_ROOT != 0) drop.setMerkleRoot(MERKLE_ROOT);
+        Mint drop = new Mint(
+            Mint.Setup({
+                name: NAME,
+                symbol: SYMBOL,
+                maxSupply: MAX_SUPPLY,
+                maxPerWallet: MAX_PER_WALLET,
+                provenance: PROVENANCE,
+                owner: msg.sender,
+                price: PRICE,
+                allowlistPrice: ALLOWLIST_PRICE,
+                merkleRoot: MERKLE_ROOT,
+                royaltyTo: ROYALTY_TO == address(0) ? msg.sender : ROYALTY_TO,
+                royalty: ROYALTY
+            })
+        );
         vm.stopBroadcast();
         console.log("Put this in drop.blood, as the contract:", address(drop));
         console.log("And this, as first_block:", block.number);

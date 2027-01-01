@@ -1,0 +1,386 @@
+/// The owner's page: put the contract on the chain, then run the mint.
+namespace owner
+
+/// Something typed into the page.
+struct Field { name: str, text: str }
+
+pub struct Owner {
+    fields: Vec<Field>,
+    /// The contract's code, once it has been read.
+    code: Vec<u8>,
+    list: Option<blood3.Allowlist>,
+    /// A contract made a moment ago, before drop.blood knows about it.
+    fresh: Option<blood3.Created>,
+    /// What the open transaction is for, and what the owner has been asked to confirm.
+    job: str,
+    sure: str,
+    /// The wallet list is open.
+    choosing: bool,
+}
+
+pub fn Owner.new() -> Owner { Owner { fields: [], code: [], list: .None, fresh: .None, job: "", sure: "", choosing: false } }
+
+/// What's in a field, or `start` if nobody has touched it.
+fn Owner.text(p: Owner, name: str, start: str = "") -> str {
+    for f in p.fields { if f.name == name { return f.text.trim().clone() } }
+    start.clone()
+}
+
+fn Owner.set(mut p: Owner, name: str, text: str) {
+    for i in 0..p.fields.len() { if p.fields[i].name == name { p.fields[i].text = text.clone(); return } }
+    p.fields.push(Field { name: name.clone(), text: text.clone() })
+}
+
+// Reading what was typed.
+
+fn coins(s: str) -> Option<uint.U256> { blood3.parse_ether(s) }
+fn whole(s: str) -> Option<uint.U256> { blood3.parse_units(s, 0) }
+
+/// An address, however its letters are written, unless its checksum is wrong.
+fn person(s: str) -> Option<blood3.Address> { blood3.Address.parse(s) }
+
+/// `2.5` percent as the contract wants it: 250.
+fn hundredths(s: str) -> Option<uint.U256> {
+    let .Some(n) = blood3.parse_units(s, 2) else { return .None }
+    if n > uint.U256.from_u64(10_000) { .None } else { .Some(n) }
+}
+
+/// The hash in provenance.txt, with or without 0x. Empty is no hash.
+fn hash(s: str) -> Option<Vec<u8>> {
+    if s.is_empty() { let none: Vec<u8> = []; for _ in 0..32u64 { none.push(0) }; return .Some(move none) }
+    let .Some(b) = blood3.unhex(if s.starts_with("0x") { s.clone() } else { "0x$s" }) else { return .None }
+    if b.len() == 32 { .Some(b.clone()) } else { .None }
+}
+
+/// The folder the metadata is in, the way the contract wants it: a full address with `/` at the end.
+fn folder(s: str) -> Option<str> {
+    if s.is_empty() || s.contains(" ") { return .None }
+    let out = s.clone()
+    if !out.contains("://") { if out.len() < 46 { return .None }; out = "ipfs://$out" }
+    if !out.starts_with("ipfs://") && !out.starts_with("https://") && !out.starts_with("ar://") { return .None }
+    if out.ends_with(".json") { return .None }
+    if !out.ends_with("/") { out.push("/") }
+    .Some(move out)
+}
+
+/// The address of one file.
+fn file(s: str) -> Option<str> {
+    if s.contains(" ") || !(s.starts_with("ipfs://") || s.starts_with("https://") || s.starts_with("ar://")) || s.len() < 12 { .None } else { .Some(s.clone()) }
+}
+
+fn percent(n: uint.U256) -> str { blood3.format_units(n, 2) }
+
+// The contract.
+
+/// Where the contract is, if there is one.
+fn Owner.at(p: Owner) -> Option<blood3.Address> {
+    if p.fresh is .Some(c) { return .Some(c.at) }
+    let d = bloodmint.drop()
+    if d.is_demo() { .None } else { blood3.Address.parse(d.contract) }
+}
+
+/// What the contract says now.
+struct Facts {
+    owner: blood3.Address,
+    phase: u64,
+    price: uint.U256,
+    list_price: uint.U256,
+    root: Vec<u8>,
+    supply: uint.U256,
+    minted: uint.U256,
+    /// Where collection.json is, which is in the metadata folder.
+    about: str,
+    locked: bool,
+    royalty: uint.U256,
+    royalty_to: blood3.Address,
+    holds: uint.U256,
+}
+
+fn facts(mut link: blood3.Link, at: blood3.Address) -> Option<Facts> {
+    let nft = bloodmint.nft.at(at)
+    let owner = link.get(nft.owner())
+    let phase = link.get(nft.phase())
+    let price = link.get(nft.price())
+    let list_price = link.get(nft.allowlist_price())
+    let root = link.get(nft.merkle_root())
+    let supply = link.get(nft.max_supply())
+    let minted = link.get(nft.total_supply())
+    let about = link.get(nft.contract_uri())
+    let locked = link.get(nft.metadata_locked())
+    let royalty = link.get(nft.royalty_info(uint.U256.from_u64(1), uint.U256.from_u64(10_000)))
+    let holds = link.balance(at)
+    let (.Some(o), .Some(ph), .Some(pr), .Some(lp), .Some(r), .Some(s), .Some(m)) = (owner, phase, price, list_price, root, supply, minted) else { return .None }
+    let (.Some(a), .Some(l), .Some(y), .Some(h)) = (about, locked, royalty, holds) else { return .None }
+    .Some(Facts { owner: o, phase: ph, price: pr, list_price: lp, root: r, supply: s, minted: m, about: a, locked: l, royalty: y.amount, royalty_to: y.receiver, holds: h })
+}
+
+fn is_blank(b: Vec<u8>) -> bool { for x in b { if x != 0 { return false } }; true }
+
+/// The addresses in allowlist.txt.
+fn Owner.names(mut p: Owner, mut link: blood3.Link) -> Option<blood3.Allowlist> {
+    if p.list is .None { if link.file("allowlist.txt") is .Some(text) { if blood3.Allowlist.parse(text) is .Ok(list) { p.list = .Some(list.clone()) } } }
+    p.list.clone()
+}
+
+/// The transaction that deploys, or the first thing that stands in its way.
+fn Owner.launch(mut p: Owner, mut link: blood3.Link) -> Result<blood3.Write, str> {
+    if p.code.is_empty() { if link.file("Mint.bin") is .Some(text) { p.code = blood3.unhex(text.trim()) ?? [] } }
+    let name = p.text("name", bloodmint.drop().name)
+    if name.is_empty() { return .Err("Give the collection a name.") }
+    let symbol = p.text("symbol")
+    if symbol.is_empty() { return .Err("Give it a symbol, such as PRINT.") }
+    let (.Some(supply), .Some(limit)) = (whole(p.text("supply")), whole(p.text("limit", "5"))) else { return .Err("Say how many pieces there are, in whole numbers.") }
+    if supply.is_zero() || limit.is_zero() { return .Err("The supply and the limit have to be 1 or more.") }
+    let .Some(price) = coins(p.text("price")) else { return .Err("Set a price. Write 0 if it's free.") }
+    let .Some(list_price) = coins(p.text("list_price", p.text("price"))) else { return .Err("The allowlist price isn't a number.") }
+    let .Some(royalty) = hundredths(p.text("royalty", "5")) else { return .Err("The royalty goes from 0 to 100.") }
+    let .Some(proof) = hash(p.text("provenance")) else { return .Err("The provenance hash should be 64 letters and numbers.") }
+    let .Some(list) = p.names(mut link) else { return .Err("") }
+    let .Some(me) = link.account() else { return .Err("Connect the wallet that will own the collection.") }
+    if p.code.is_empty() { return .Err("") }
+    .Ok(bloodmint.nft.deploy(p.code.clone(), bloodmint.nft.Setup {
+        name, symbol, max_supply: supply, max_per_wallet: limit, provenance: proof, owner: me, price, allowlist_price: list_price,
+        merkle_root: list.root().to_vec(), royalty_to: me, royalty,
+    }))
+}
+
+/// The transaction behind a button, if what was typed makes sense.
+fn Owner.order(mut p: Owner, mut link: blood3.Link, job: str, f: Facts, at: blood3.Address) -> Option<blood3.Write> {
+    let nft = bloodmint.nft.at(at)
+    match job {
+        "close" => .Some(nft.set_phase(0)),
+        "list" => .Some(nft.set_phase(1)),
+        "everyone" => .Some(nft.set_phase(2)),
+        "prices" => {
+            let (.Some(all), .Some(few)) = (coins(p.text("price", blood3.format_ether(f.price))), coins(p.text("list_price", blood3.format_ether(f.list_price)))) else { return .None }
+            .Some(nft.set_prices(all, few))
+        },
+        "names" => { let .Some(list) = p.names(mut link) else { return .None }; .Some(nft.set_merkle_root(list.root().to_vec())) },
+        "art" => { let .Some(to) = folder(p.text("art")) else { return .None }; .Some(nft.set_base_uri(to)) },
+        "hidden" => { let .Some(to) = file(p.text("hidden")) else { return .None }; .Some(nft.set_hidden_uri(to)) },
+        "lock" => .Some(nft.lock_metadata()),
+        "royalty" => {
+            let (.Some(n), .Some(to)) = (hundredths(p.text("royalty", percent(f.royalty))), person(p.text("royalty_to", "${f.royalty_to}"))) else { return .None }
+            if !n.is_zero() && to == blood3.ZERO_ADDRESS { return .None }
+            .Some(nft.set_royalty(to, n))
+        },
+        "reserve" => {
+            let (.Some(n), .Some(to)) = (whole(p.text("count")), person(p.text("reserve_to", "${f.owner}"))) else { return .None }
+            if n.is_zero() || n > uint.U256.from_u64(100) || n > f.supply.saturating_sub(f.minted) { return .None }
+            .Some(nft.reserve(to, n))
+        },
+        "withdraw" => { let .Some(to) = person(p.text("withdraw_to", "${f.owner}")) else { return .None }; if f.holds.is_zero() || to == blood3.ZERO_ADDRESS { return .None }; .Some(nft.withdraw(to)) },
+        _ => .None,
+    }
+}
+
+// What it looks like.
+
+/// A labelled box to type in.
+fn box(p: Owner, name: str, label: str, start: str = "", hint: str = "", wide: bool = false) -> html.Html {
+    html"<label class='${if wide { "wide" } else { "" }}'><span>$label</span><input type='text' data-input='$name' value='${p.text(name, start)}' placeholder='$hint' autocomplete='off' spellcheck='false'></label>"
+}
+
+/// A button for one job, and how that job is going.
+fn act(p: Owner, link: blood3.Link, job: str, label: str, ready: bool) -> html.Html {
+    html"<button type='button' class='do' data-on='do' data-value='$job' ${html.flag("disabled", !ready || link.is_busy())}>$label</button>"
+}
+
+fn receipt(chain: blood3.Chain, hash: str) -> html.Html {
+    if chain.explorer.is_empty() { return html.Html.empty() }
+    html" <a href='${chain.tx_page(hash)}' target='_blank' rel='noopener noreferrer'>View transaction</a>"
+}
+
+/// How the last thing from this part of the page went.
+fn news(p: Owner, link: blood3.Link, jobs: Vec<str>) -> html.Html {
+    let mine = false
+    for j in jobs { if j == p.job { mine = true } }
+    if !mine { return html"<p class='news' role='status'></p>" }
+    let chain = bloodmint.drop().chain
+    let words = match link.tx() {
+        .Checking => html"Trying it first, without sending anything.",
+        .Signing => html"Confirm it in your wallet.",
+        .Sent { hash, ticks } => html"${if ticks > 60 { "Still waiting for the network." } else { "Sent. Waiting for the network." }}${receipt(chain, hash)}",
+        .Done { hash, .. } => html"Done.${receipt(chain, hash)}",
+        .None => html"${trouble(link)}",
+    }
+    html"<p class='news' role='status'>$words</p>"
+}
+
+fn trouble(link: blood3.Link) -> str {
+    if link.failure() is .Some(.Refused { data }) {
+        if bloodmint.nft.reason(data.clone()) is .Some(r) {
+            match r {
+                .Locked => return "The metadata is locked, so it can't change.",
+                .NothingToLock => return "Set the metadata folder before you lock it.",
+                .SoldOut => return "There aren't that many pieces left.",
+                .OwnableUnauthorizedAccount { .. } => return "This wallet isn't the owner.",
+                _ => {},
+            }
+        }
+    }
+    link.why()
+}
+
+fn part(title: str, about: html.Html, body: html.Html) -> html.Html { html"<section><div class='about'><h2>$title</h2>$about</div><div class='body'>$body</div></section>" }
+
+/// The wallet, and whether it's the right one.
+fn wallet(p: Owner, link: blood3.Link, f: Option<Facts>) -> html.Html {
+    let chain = bloodmint.drop().chain
+    let .Some(me) = link.account() else {
+        if link.is_connecting() { return html"<button type='button' class='press' disabled>Check your wallet</button>" }
+        if link.wallets().is_empty() { return html"<p>Open this page in the browser that has your wallet.</p>" }
+        if !p.choosing { return html"<button type='button' class='press' data-on='connect'>Connect wallet</button><p>${trouble(link)}</p>" }
+        let rows = html.each(link.wallets(), { w => html"<li><button type='button' data-on='choose' data-value='${w.id}'>${w.logo() ?? html.Html.empty()}${w.name}</button></li>" })
+        return html"<ul class='wallets'>$rows</ul>"
+    }
+    let off = html"<p><span title='$me'>${me.short()}</span> <button type='button' class='plain' data-on='disconnect' data-forget>Disconnect</button></p>"
+    if link.on_right_chain() == .Some(false) { return html"<button type='button' class='press' data-on='switch'>Switch to ${chain.name}</button>$off" }
+    if f is .Some(now) { if now.owner != me { return html"<p><b>This wallet isn't the owner.</b> Connect ${now.owner.short()} to change anything.</p>$off" } }
+    off
+}
+
+fn deploy_view(mut p: Owner, mut link: blood3.Link) -> html.Html {
+    let d = bloodmint.drop()
+    let coin = d.chain.symbol.clone()
+    let made = p.launch(mut link)
+    let (ready, why, cost) = match made {
+        .Err(w) => (false, w.clone(), html.Html.empty()),
+        .Ok(w) => {
+            let fee = if link.fee(w) is .Some(wei) { html"<p>About <b>${bloodmint.about(wei)} $coin</b> for the network.</p>" } else { html.Html.empty() }
+            (link.on_right_chain() == .Some(true), "", fee)
+        },
+    }
+    let count: u64 = if p.list is .Some(list) { list.members.len() } else { 0 }
+    let list = if count == 0 { "allowlist.txt is empty, so there's no allowlist. You can add one later." } else { "allowlist.txt has $count addresses. They're included." }
+    html"""
+${part("The collection", html"<p>The name, symbol, supply and limit can't change after this.</p>", html"<div class='fields'>${box(p, "name", "Name", d.name)}${box(p, "symbol", "Symbol", "", "PRINT")}${box(p, "supply", "Pieces", "", "333")}${box(p, "limit", "Most per wallet", "5")}</div>")}
+${part("The price", html"<p>In $coin, for one piece. You can change these any time.</p>", html"<div class='fields'>${box(p, "price", "Everyone pays", "", "0.01")}${box(p, "list_price", "Allowlist pays", p.text("price"), "0.005")}${box(p, "royalty", "Royalty on resales, in percent", "5")}</div><p>$list</p>")}
+${part("The art's fingerprint", html"<p>Optional. It proves you didn't swap pieces around after the mint began.</p>", html"<div class='fields'>${box(p, "provenance", "From BloodLips' build/provenance.txt", "", "64 letters and numbers", true)}</div>")}
+${part("Deploy", html"<p>One transaction on ${d.chain.name}. Minting stays closed until you open it.</p>", html"${act(p, link, "deploy", "Deploy on ${d.chain.name}", ready)}<p>$why</p>$cost${news(p, link, ["deploy"])}")}
+"""
+}
+
+/// Whether the first and last piece can be found in a folder.
+fn proof_print(mut link: blood3.Link, to: str, supply: uint.U256) -> (bool, html.Html) {
+    let ways = bloodmint.drop().gateways
+    let first = link.piece_from("${to}1.json", ways)
+    let last = link.piece_from("${to}${"$supply"}.json", ways)
+    let (.Some(a), .Some(b)) = (first, last) else { return (false, html"<p>Looking for 1.json and ${"$supply"}.json in there. A new upload can take a few minutes.</p>") }
+    if a.image.contains("REPLACE_ME") { return (false, html"<p>These files still say REPLACE_ME where the art's address goes. In BloodLips, run the metadata command and upload the folder again.</p>") }
+    (true, html"<div class='prints'><figure>${a.picture()}<figcaption>${a.name}</figcaption></figure><figure>${b.picture()}<figcaption>${b.name}</figcaption></figure></div>")
+}
+
+fn run_view(mut p: Owner, mut link: blood3.Link, f: Facts, at: blood3.Address) -> html.Html {
+    let d = bloodmint.drop()
+    let coin = d.chain.symbol.clone()
+    let mine = link.account() == .Some(f.owner) && link.on_right_chain() == .Some(true)
+
+    let tell = html.Html.empty()
+    if p.fresh is .Some(c) { if d.is_demo() || blood3.Address.parse(d.contract) != .Some(c.at) {
+        tell = part("Save this first", html"<p>Put these two lines in drop.blood, in place of the ones there. Then your mint page uses this contract.</p>", html"<pre>contract: \"${c.at}\",\nfirst_block: ${c.block},</pre>")
+    } }
+
+    // The sale.
+    let listed = !is_blank(f.root)
+    let warn = if f.phase != 2 && f.price.is_zero() { html"<p><b>The price is 0, so everyone would mint for free.</b></p>" } else { html.Html.empty() }
+    let sure = if p.sure == "everyone" { "Yes, open it for free" } else { "Open to everyone" }
+    let buttons = html.Html.empty()
+    if f.phase != 1 { buttons = act(p, link, "list", "Open to the allowlist", mine && listed) }
+    if f.phase != 2 { buttons = html"$buttons${act(p, link, "everyone", sure, mine)}" }
+    if f.phase != 0 { buttons = html"$buttons${act(p, link, "close", "Close", mine)}" }
+    let state = match f.phase { 0 => "Minting is closed.", 1 => "The allowlist can mint.", _ => "Everyone can mint." }
+    let sale = part("Sale", html"<p>$state</p>", html"<div class='row'>$buttons</div>$warn${news(p, link, ["list", "everyone", "close"])}")
+
+    let prices = part("Prices", html"<p>In $coin, for one piece.</p>", html"<div class='fields'>${box(p, "price", "Everyone pays", blood3.format_ether(f.price))}${box(p, "list_price", "Allowlist pays", blood3.format_ether(f.list_price))}</div>${act(p, link, "prices", "Save prices", mine && p.order(mut link, "prices", f, at) is .Some(_))}${news(p, link, ["prices"])}")
+
+    let names = p.names(mut link)
+    let count: u64 = if names is .Some(l) { l.members.len() } else { 0 }
+    let same = if names is .Some(l) { l.root().to_vec() == f.root || l.members.is_empty() && !listed } else { true }
+    let list_words = if same && count == 0 { "There's no allowlist. Put one address per line in allowlist.txt, and start this page again." } else if same { "The contract has the $count addresses in allowlist.txt." } else { "allowlist.txt has changed: it has $count addresses now. Publish your mint page again too, because it carries the same file." }
+    let list = part("Allowlist", html"<p>$list_words</p>", html"${if same { html.Html.empty() } else { act(p, link, "names", "Use this list", mine) }}${news(p, link, ["names"])}")
+
+    // The art.
+    let at_now = f.about.replace("collection.json", "")
+    let typed = folder(p.text("art"))
+    let (found, shown) = if typed is .Some(to) { proof_print(mut link, to, f.supply) } else { (false, if p.text("art").is_empty() { html.Html.empty() } else { html"<p>That should be the folder's address, such as ipfs://bafy.../</p>" }) }
+    let label = if p.sure == "art" { "Yes, use it without checking" } else if at_now.is_empty() { "Reveal the art" } else { "Change the folder" }
+    let now = if f.about.is_empty() { html"<p>The art is hidden. Give the contract your metadata folder to reveal it.</p>" } else { html"<p>Revealed, from <span class='long'>$at_now</span></p>" }
+    let art_body = if f.locked { html"<p>Locked for good. Nobody can change it, and neither can you.</p>" } else {
+        let lock = if at_now.is_empty() { html.Html.empty() } else { html"<div class='row'>${act(p, link, "lock", if p.sure == "lock" { "Yes, lock it. This can't be undone" } else { "Lock the art" }, mine)}</div>" }
+        let hide = if at_now.is_empty() { html"<div class='fields'>${box(p, "hidden", "Until then, one file for every piece", "", "ipfs://bafy.../hidden.json", true)}</div>${act(p, link, "hidden", "Use this file", mine && p.order(mut link, "hidden", f, at) is .Some(_))}" } else { html.Html.empty() }
+        html"<div class='fields'>${box(p, "art", "Metadata folder, from BloodLips' build/json", "", "ipfs://bafy.../", true)}</div>$shown${act(p, link, "art", label, mine && p.order(mut link, "art", f, at) is .Some(_))}$hide$lock"
+    }
+    let art = part("Art", now, html"$art_body${news(p, link, ["art", "hidden", "lock"])}")
+
+    let royalty = part("Royalty", html"<p>What marketplaces are asked to pay you on each resale. They decide whether to.</p>", html"<div class='fields'>${box(p, "royalty", "Percent", percent(f.royalty))}${box(p, "royalty_to", "Goes to", if f.royalty_to == blood3.ZERO_ADDRESS { "${f.owner}" } else { "${f.royalty_to}" }, "", true)}</div>${act(p, link, "royalty", "Save royalty", mine && p.order(mut link, "royalty", f, at) is .Some(_))}${news(p, link, ["royalty"])}")
+    let left = f.supply.saturating_sub(f.minted)
+    let reserve = part("Keep some back", html"<p>Mint pieces for free, for yourself or someone else. ${blood3.grouped(left)} left, and up to 100 at a time.</p>", html"<div class='fields'>${box(p, "count", "How many", "", "10")}${box(p, "reserve_to", "Goes to", "${f.owner}", "", true)}</div>${act(p, link, "reserve", "Mint them", mine && p.order(mut link, "reserve", f, at) is .Some(_))}${news(p, link, ["reserve"])}")
+    let money = part("Money", html"<p>The contract holds <b>${blood3.format_ether(f.holds)} $coin</b>.</p>", html"<div class='fields'>${box(p, "withdraw_to", "Send all of it to", "${f.owner}", "", true)}</div>${act(p, link, "withdraw", "Withdraw", mine && p.order(mut link, "withdraw", f, at) is .Some(_))}${news(p, link, ["withdraw"])}")
+    html"$tell$sale$prices$list$art$royalty$reserve$money"
+}
+
+impl blood3.Page for Owner {
+    fn view(mut p: Owner, mut link: blood3.Link) -> html.Html {
+        let d = bloodmint.drop()
+        if link.created() is .Some(c) { p.fresh = .Some(c) }
+        let at = p.at()
+        let found: Option<Facts> = if at is .Some(a) { facts(mut link, a) } else { .None }
+        let numbers = html.Html.empty()
+        let body = html.Html.empty()
+        if at is .Some(a) {
+            let where = if d.chain.explorer.is_empty() { html"${a.short()}" } else { html"<a href='${d.chain.address_page(a)}' target='_blank' rel='noopener noreferrer'>${a.short()}</a>" }
+            if found is .Some(f) {
+                numbers = html"<dl><div><dt>Contract</dt><dd>$where</dd></div><div><dt>Minted</dt><dd>${blood3.grouped(f.minted)} of ${blood3.grouped(f.supply)}</dd></div><div><dt>Holds</dt><dd>${blood3.format_ether(f.holds)} ${d.chain.symbol}</dd></div></dl>"
+                body = run_view(mut p, mut link, f, a)
+            } else {
+                let words = match link.reads() { .Unreachable => "Can't reach ${d.chain.name} right now.", .WrongContract => "There's no mint contract at $a on ${d.chain.name}.", _ => "Reading the contract." }
+                body = html"<section><div class='about'><p>$words</p></div></section>"
+            }
+        } else { body = deploy_view(mut p, mut link) }
+        html"""
+<main>
+<header><div class="top"><h1>${d.name}</h1><p>${if at is .Some(_) { "You're running this mint on" } else { "Not on the chain yet. It will go on" }} <b>${d.chain.name}</b>.</p></div>$numbers<img src="art/${d.art[0]}" alt=""><div class="wallet">${wallet(p, link, found)}</div></header>
+<div class="parts">$body</div>
+</main>
+"""
+    }
+
+    fn on(mut p: Owner, mut link: blood3.Link, event: blood3.Event) {
+        match event.name {
+            "connect" => { let all = link.wallets(); if all.len() == 1 { link.connect(all[0].id) } else { p.choosing = true } },
+            "choose" => { p.choosing = false; link.connect(event.value) },
+            "disconnect" => link.disconnect(),
+            "switch" => link.switch_chain(),
+            "do" => {
+                if link.is_busy() { return }
+                let job = event.value.clone()
+                link.clear()
+                if job == "deploy" {
+                    if p.at() is .Some(_) { return }
+                    if p.launch(mut link) is .Ok(w) { p.job = job; link.send(w) }
+                    return
+                }
+                let .Some(at) = p.at() else { return }
+                let .Some(f) = facts(mut link, at) else { return }
+                // Ask twice before anything that can't be taken back.
+                let unseen = job == "art" && { let to = folder(p.text("art")); if to is .Some(t) { !proof_print(mut link, t, f.supply).0 } else { false } }
+                if p.sure != job && (job == "lock" || job == "everyone" && f.price.is_zero() || unseen) { p.sure = job; return }
+                p.sure = ""
+                if p.order(mut link, job, f, at) is .Some(w) { p.job = job; link.send(w) }
+            },
+            // Everything else is typing.
+            _ => { p.sure = ""; p.set(event.name, event.value) },
+        }
+    }
+}
+
+// How the browser reaches the page.
+@export("blood3_open")
+pub fn open() -> u64 { blood3.open(Owner.new(), bloodmint.drop().chain) }
+
+@export("blood3_step")
+pub fn step(session: u64, message: [u8]) -> u32 { blood3.step<Owner>(session, message) }
+
+@export("blood3_read")
+pub fn read(session: u64, mut out: [u8]) -> u32 { blood3.read<Owner>(session, mut out) }

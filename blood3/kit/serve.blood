@@ -11,32 +11,41 @@ fn kind(path: str) -> str {
 
 /// Serves dist/ to this computer only.
 pub layer Files: http.App needs { std.sys.Fs } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/", 0)?
-        b.add(.Get, "/{file}", 1)?
-        b.add(.Get, "/{folder}/{file}", 2)?
-    }
-
-    fn handle(mut req: http.Request) -> http.Response {
-        if http.unmatched_response(req) is .Some(answer) { return answer }
-        let path = "dist"
-        for i in 0..req.route_id.to_u64() {
-            let part = req.param(i) ?? ""
-            if part.is_empty() || part.contains("/") || part.contains("\\") || part.starts_with(".") { return http.Response.status(404) }
-            path.push("/$part")
-        }
-        if req.route_id == 0 { path.push("/index.html") }
-        let found: Option<Vec<u8>> = try std.sys.Fs.read(path)
-        let .Some(bytes) = found else { return http.Response.status(404) }
-        http.Response.bytes(200, move bytes).with_content_type(kind(path)).with_header("cache-control", "no-store")
-    }
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }
+    fn handle(mut req: http.Request) -> http.Response { file_for(mut req, "dist") }
 }
 
-/// Serve `dist/` until Ctrl+C. Provide `kit.Files` around it.
-pub fn serve() needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Problem } {
-    std.sys.Stdio.eprintln("  open       http://localhost:$PORT   (Ctrl+C to stop)")
-    http.serve(PORT) catch {
-        std.sys.IoError { .. } => fail Problem { msg: "can't use port $PORT. Is something else running there?" },
+/// Serves another folder to this computer only.
+pub layer Folder(name: str): http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }
+    fn handle(mut req: http.Request) -> http.Response { file_for(mut req, name) }
+}
+
+fn add_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/", 0)?
+    b.add(.Get, "/{file}", 1)?
+    b.add(.Get, "/{folder}/{file}", 2)?
+}
+
+fn file_for(mut req: http.Request, folder: str) -> http.Response needs { std.sys.Fs } {
+    if http.unmatched_response(req) is .Some(answer) { return answer }
+    let path = folder.clone()
+    for i in 0..req.route_id.to_u64() {
+        let part = req.param(i) ?? ""
+        if part.is_empty() || part.contains("/") || part.contains("\\") || part.starts_with(".") { return http.Response.status(404) }
+        path.push("/$part")
+    }
+    if req.route_id == 0 { path.push("/index.html") }
+    let found: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(bytes) = found else { return http.Response.status(404) }
+    http.Response.bytes(200, move bytes).with_content_type(kind(path)).with_header("cache-control", "no-store")
+}
+
+/// Serve the site until Ctrl+C. Provide `kit.Files` around it, or `kit.Folder("name")` for another folder.
+pub fn serve(port: u16 = PORT) needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Problem } {
+    std.sys.Stdio.eprintln("  open       http://localhost:$port   (Ctrl+C to stop)")
+    http.serve(port) catch {
+        std.sys.IoError { .. } => fail Problem { msg: "can't use port $port. Is something else running there?" },
         _ => fail Problem { msg: "the routes clash" },
     }
 }

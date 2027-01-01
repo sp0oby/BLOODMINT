@@ -1,0 +1,45 @@
+/// `blood run owner.main` builds the owner's page into dist-owner/ and opens it on this computer.
+namespace owner
+
+const PORT: u16 = 4174
+
+fn build() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { blood3.kit.Problem } {
+    let d = bloodmint.drop()
+    if d.problem() is .Some(why) { fail blood3.kit.Problem { msg: "drop.blood: $why" } }
+    // A typo in the list should stop you here, not after it's on the chain.
+    let _ = bloodmint.allowlist()?
+    let first = d.art[0].clone()
+    let assets: Vec<blood3.kit.Asset> = [
+        blood3.kit.Asset { from: "contracts/Mint.bin", to: "Mint.bin" },
+        blood3.kit.Asset { from: "allowlist.txt", to: "allowlist.txt" },
+        blood3.kit.Asset { from: "art/$first", to: "art/$first" },
+    ]
+    for f in bloodmint.fonts() { assets.push(blood3.kit.Asset { from: "fonts/${f.file}", to: "fonts/${f.file}" }) }
+    let bytes = blood3.kit.read("art/$first")?
+    let color = bloodmint.strong_color(bytes) ?? "#ffffff"
+    blood3.kit.build(blood3.kit.Site {
+        entry: "owner.open",
+        title: "Owner: ${d.name}",
+        icon: "art/$first",
+        chain: d.chain.clone(),
+        body: blood3.first_view(Owner.new(), d.chain),
+        allow: d.gateways.clone(),
+        css: css(color),
+        assets: move assets,
+        out: "dist-owner",
+    })?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, blood3.kit.Folder("dist-owner") } {
+        let d = bloodmint.drop()
+        std.sys.Stdio.eprintln("${d.name}, on ${d.chain.name}\n  contract   ${if d.is_demo() { "none yet: the page can make one" } else { d.contract.clone() }}")
+        try {
+            build()?
+            let only = std.os.args()
+            if only.len() == 1 && only[0] == "build" { std.sys.Stdio.eprintln("  built      dist-owner/, which is only for you: don't upload it"); return 0 }
+            blood3.kit.serve(PORT)?
+            0
+        } catch { blood3.kit.Problem { msg } => { std.sys.Stdio.eprintln("owner: $msg"); 1 } }
+    }
+}

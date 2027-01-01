@@ -2,7 +2,7 @@
 namespace bloodmint
 
 @derive(Copy, Eq, Show)
-pub enum Wall { Art, Live, Mine }
+pub enum Wall { Art, Gallery, Live, Mine }
 
 /// What the page remembers between clicks. Everything else comes from the chain.
 pub struct Mint {
@@ -13,7 +13,7 @@ pub struct Mint {
     quantity: u64,
     /// The wallet list is open.
     choosing: bool,
-    /// What the big side shows: the art, the newest mints, or their own pieces.
+    /// What the big side shows: the art, the whole collection, the newest mints, or their own pieces.
     wall: Wall,
     /// The last mint that was put on show, so it only takes over once.
     shown: str,
@@ -22,10 +22,11 @@ pub struct Mint {
     /// The wallet app the code on screen is for, or empty for any.
     app: str,
     list: Option<blood3.Allowlist>,
+    browse: Browse,
     demo: Demo,
 }
 
-pub fn Mint.new() -> Mint { Mint { piece: 0, open: false, quantity: 1, choosing: false, wall: .Art, shown: "", note: 0, app: "", list: .None, demo: Demo.new() } }
+pub fn Mint.new() -> Mint { Mint { piece: 0, open: false, quantity: 1, choosing: false, wall: .Art, shown: "", note: 0, app: "", list: .None, browse: Browse.new(), demo: Demo.new() } }
 
 /// What the contract says about the sale. If your contract names things differently, run
 /// `blood run binder.main` on its ABI and change the calls here.
@@ -161,7 +162,7 @@ fn trouble(link: blood3.Link) -> str {
     link.why()
 }
 
-fn money(wei: uint.U256) -> str { if wei.is_zero() { "Free" } else { "${blood3.format_ether(wei)} ${drop().chain.symbol}" } }
+pub fn money(wei: uint.U256) -> str { if wei.is_zero() { "Free" } else { "${blood3.format_ether(wei)} ${drop().chain.symbol}" } }
 
 /// How much of the drop is minted, in percent. It only looks empty or full when it is.
 fn filled(f: Sale) -> u64 {
@@ -287,12 +288,14 @@ ${latest(mut link, f.minted)}
         let wall = if p.wall == .Mine && mine.is_empty() { Wall.Art } else { p.wall }
         let art = match wall {
             .Art => html"<div class='sheet'>$sheet</div>",
+            .Gallery => gallery(mut p.browse, mut link, minted),
             .Live => live(mut link, minted),
             .Mine => pieces(mut link, mine),
         }
         // The code gets the big side of the page. Someone already on a phone sees the sheet and the links.
         if link.pairing() is .Some(phone) { art = html"${scanner(phone, p.app)}$art" }
         let tabs = tab("art", wall == .Art, html"The art")
+        if !d.gallery.is_empty() { tabs = html"$tabs${tab("gallery", wall == .Gallery, html"Gallery")}" }
         if !minted.is_zero() { tabs = html"$tabs${tab("live", wall == .Live, html"Just minted <b>#${"$minted"}</b>")}" }
         if !own.is_empty() || !fresh.is_empty() {
             let count = std.num.max(own.len(), fresh.len())
@@ -330,6 +333,7 @@ ${latest(mut link, f.minted)}
     }
 
     fn on(mut p: Mint, mut link: blood3.Link, event: blood3.Event) {
+        if p.wall == .Gallery { if p.browse.on(event) { return } }
         let pieces = drop().art.len()
         match event.name {
             "piece" => for i in 0..pieces {
@@ -341,7 +345,7 @@ ${latest(mut link, f.minted)}
             "next" => { if p.open { p.piece = (p.piece + 1) % pieces }; p.open = true },
             "back" => { if p.open { p.piece = (p.piece + pieces - 1) % pieces }; p.open = true },
             "sheet" => { p.open = false; p.wall = .Art },
-            "wall" => p.wall = match event.value { "live" => .Live, "mine" => .Mine, _ => .Art },
+            "wall" => p.wall = match event.value { "gallery" => .Gallery, "live" => .Live, "mine" => .Mine, _ => .Art },
             "note" => for i in 1..drop().notes.len() + 1 { if event.value == "$i" { p.note = if p.note == i { 0 } else { i } } },
             "app" => p.app = event.value.clone(),
             "disconnect" => { p.wall = .Art; link.disconnect() },
@@ -496,7 +500,7 @@ fn order_of(f: Sale, quantity: u64, proof: Vec<Vec<u8>>) -> blood3.Write {
 }
 
 /// An amount short enough to read: the first two digits that aren't zero.
-fn about(wei: uint.U256) -> str {
+pub fn about(wei: uint.U256) -> str {
     let all = blood3.format_ether(wei)
     let out = ""
     let kept: u64 = 0

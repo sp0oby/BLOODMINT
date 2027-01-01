@@ -1,0 +1,206 @@
+/// The whole collection, with a filter for each trait. It reads the gallery.json that BloodLips makes.
+namespace bloodmint
+
+/// How many pieces show at a time.
+const PER_PAGE: u64 = 24
+
+struct Trait { name: str, values: Vec<str>, counts: Vec<u64> }
+
+struct Entry {
+    id: u64,
+    /// Empty unless it's a one of one.
+    name: str,
+    rank: u64,
+    /// Which value it has of each trait.
+    has: Vec<u64>,
+}
+
+pub struct Book { name: str, image: str, traits: Vec<Trait>, all: Vec<Entry> }
+
+@derive(Copy, Eq, Show)
+pub enum Order { Number, Rarity }
+
+/// What someone is looking at in the gallery.
+pub struct Browse {
+    book: Option<Book>,
+    /// The file came, and isn't a gallery.
+    broken: bool,
+    /// What each trait has to be, counted from 1. Zero is anything.
+    picks: Vec<u64>,
+    order: Order,
+    pages: u64,
+    /// The token that's open, by its place in the book.
+    open: Option<u64>,
+}
+
+pub fn Browse.new() -> Browse { Browse { book: .None, broken: false, picks: [], order: .Number, pages: 1, open: .None } }
+
+fn text_in(v: std.json.Value, key: str) -> str { let f = v.get_view(key); if f is .Some(x) { x.as_str() ?? "" } else { "" } }
+fn count_of(v: std.json.Value) -> Option<u64> { let n = v.as_i64() ?? -1; if n < 0 { .None } else { .Some(n.to_u64()) } }
+
+/// Read gallery.json. `None` if any of it doesn't add up.
+pub fn read_book(json: str) -> Option<Book> {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(json)
+    let .Some(v) = parsed else { return .None }
+    let first: u64 = 1
+    let f = v.get_view("first")
+    if f is .Some(x) { first = count_of(x) ?? 1 }
+    let traits: Vec<Trait> = []
+    let list = v.get_view("traits")
+    let .Some(named) = list else { return .None }
+    for i in 0..named.len() {
+        let one = named.at_view(i)
+        let .Some(t) = one else { return .None }
+        let values: Vec<str> = []
+        let counts: Vec<u64> = []
+        let words = t.get_view("values")
+        if words is .Some(all) { for k in 0..all.len() { let w = all.at_view(k); if w is .Some(x) { values.push(x.as_str() ?? ""); counts.push(0) } } }
+        traits.push(Trait { name: text_in(t, "name"), values, counts })
+    }
+    let names = v.get_view("names")
+    let rows = v.get_view("tokens")
+    let .Some(tokens) = rows else { return .None }
+    if tokens.len() == 0 || first > 1_000_000 { return .None }
+    let all: Vec<Entry> = []
+    for i in 0..tokens.len() {
+        let one = tokens.at_view(i)
+        let .Some(row) = one else { return .None }
+        if row.len() != traits.len() + 1 { return .None }
+        let has: Vec<u64> = []
+        let rank: u64 = 0
+        for k in 0..row.len() {
+            let cell = row.at_view(k)
+            let .Some(c) = cell else { return .None }
+            let .Some(n) = count_of(c) else { return .None }
+            if k == 0 { rank = n; continue }
+            if n >= traits[k - 1].values.len() { return .None }
+            traits[k - 1].counts[n] += 1
+            has.push(n)
+        }
+        let id = first + i
+        let name = if names is .Some(all_names) { text_in(all_names, "$id") } else { "" }
+        all.push(Entry { id, name, rank, has })
+    }
+    .Some(Book { name: text_in(v, "name"), image: text_in(v, "image"), traits, all })
+}
+
+/// The places of the tokens that fit the filters, in order.
+fn Browse.fits(b: Browse) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(book) = b.book else { return out }
+    for i in 0..book.all.len() {
+        let fine = true
+        for k in 0..b.picks.len() { if b.picks[k] > 0 && book.all[i].has[k] + 1 != b.picks[k] { fine = false } }
+        if fine { out.push(i) }
+    }
+    if b.order == .Rarity { out.sort_by_key({ i => book.all[i].rank }) }
+    out
+}
+
+/// Read the file, the first time the page needs it.
+fn Browse.load(mut b: Browse, mut link: blood3.Link) {
+    if b.broken || b.book is .Some(_) { return }
+    let .Some(text) = link.file("gallery.json") else { return }
+    let .Some(book) = read_book(text) else { b.broken = true; return }
+    for _ in book.traits { b.picks.push(0) }
+    b.book = .Some(move book)
+}
+
+/// A visitor chose something in the gallery. Returns whether `event` was for it.
+fn Browse.on(mut b: Browse, event: blood3.Event) -> bool {
+    match event.name {
+        "look" => {
+            let n: Option<u64> = try std.num.parse_u64(event.value)
+            b.open = .None
+            if n is .Some(i) { if b.book is .Some(book) { if i < book.all.len() { b.open = .Some(i) } } }
+        },
+        "order" => { b.order = if event.value == "rarity" { .Rarity } else { .Number }; b.pages = 1 },
+        "further" => b.pages += 1,
+        "clear" => { for k in 0..b.picks.len() { b.picks[k] = 0 }; b.pages = 1 },
+        // The arrow keys go through the pieces that fit.
+        "next" | "back" => {
+            let .Some(now) = b.open else { return true }
+            let all = b.fits()
+            for i in 0..all.len() {
+                if all[i] != now { continue }
+                b.open = .Some(all[if event.name == "next" { (i + 1) % all.len() } else { (i + all.len() - 1) % all.len() }])
+                return true
+            }
+        },
+        "sheet" => b.open = .None,
+        _ => {
+            for k in 0..b.picks.len() {
+                if event.name != "trait-$k" { continue }
+                let n: Option<u64> = try std.num.parse_u64(event.value)
+                b.picks[k] = n ?? 0
+                b.pages = 1
+                return true
+            }
+            return false
+        },
+    }
+    true
+}
+
+fn Book.title(b: Book, i: u64) -> str { if b.all[i].name.is_empty() { "${b.name} #${b.all[i].id}" } else { b.all[i].name.clone() } }
+fn Book.picture(b: Book, i: u64, lazy: bool) -> html.Html {
+    let at = blood3.web_address(b.image.replace("{id}", "${b.all[i].id}"), drop().gateways[0])
+    html"<img src='$at' alt='${b.title(i)}' loading='${if lazy { "lazy" } else { "eager" }}' decoding='async'>"
+}
+
+fn gallery(mut b: Browse, mut link: blood3.Link, minted: uint.U256) -> html.Html {
+    b.load(mut link)
+    if b.broken { return html"<div class='sheet own'><p>gallery.json isn't a gallery. Make it again with BloodLips.</p></div>" }
+    let fits = b.fits()
+    let .Some(book) = b.book else { return html"<div class='sheet own'><p>Loading the gallery.</p></div>" }
+    if b.open is .Some(i) {
+        let e = book.all[i].clone()
+        let size = book.all.len()
+        let rows = html.Html.empty()
+        for k in 0..book.traits.len() {
+            let t = book.traits[k].clone()
+            rows = html"$rows<div><dt>${t.name}</dt><dd>${t.values[e.has[k]]}<span>${share(t.counts[e.has[k]], size)}</span></dd></div>"
+        }
+        let id = uint.U256.from_u64(e.id)
+        let who = if id > minted { "Not minted yet" } else { holder(mut link, id) }
+        return html"<div class='sheet closer'><figure>${book.picture(i, false)}</figure><div class='facts'><h2>${book.title(i)}</h2><dl><div><dt>Rarity</dt><dd>${blood3.grouped(uint.U256.from_u64(e.rank))} of ${blood3.grouped(uint.U256.from_u64(size))}</dd></div>$rows<div><dt>Owner</dt><dd>$who</dd></div></dl><button type='button' data-on='sheet'>Back to the gallery</button></div></div>"
+    }
+    let filters = html.Html.empty()
+    let picked = false
+    for k in 0..book.traits.len() {
+        let t = book.traits[k].clone()
+        let options: Vec<(str, str)> = [("0", "Any")]
+        for v in 0..t.values.len() { options.push(("${v + 1}", "${t.values[v]} (${t.counts[v]})")) }
+        if b.picks[k] > 0 { picked = true }
+        filters = html"$filters<label><span>${t.name}</span>${dropdown("trait-$k", "${b.picks[k]}", options)}</label>"
+    }
+    let out = html.Html.empty()
+    let shown = std.num.min(fits.len(), b.pages * PER_PAGE)
+    for n in 0..shown {
+        let i = fits[n]
+        out = html"$out<button type='button' data-on='look' data-value='$i'><figure><div>${book.picture(i, true)}</div><figcaption><b>#${book.all[i].id}</b>${if b.order == .Rarity { "Rank ${book.all[i].rank}" } else { "" }}</figcaption></figure></button>"
+    }
+    let more = if shown < fits.len() { html"<button type='button' class='further' data-on='further'>Show more</button>" } else { html.Html.empty() }
+    let reset = if picked { html"<button type='button' data-on='clear'>Clear filters</button>" } else { html.Html.empty() }
+    let word = if fits.len() == 1 { "piece" } else { "pieces" }
+    html"<div class='sheet shelf'><div class='filters'>$filters<label><span>Order</span>${dropdown("order", if b.order == .Rarity { "rarity" } else { "number" }, [("number", "Number"), ("rarity", "Rarest first")])}</label></div><p>${blood3.grouped(uint.U256.from_u64(fits.len()))} $word $reset</p><div class='shelves'>$out</div>$more</div>"
+}
+
+/// A list to choose one thing from. `html` takes no ready-made pieces inside a `select`, so this writes each
+/// option itself.
+fn dropdown(name: str, value: str, options: Vec<(str, str)>) -> html.Html {
+    html.build({ mut b =>
+        b.element_with("select", { mut t => t.attrs(html.Attrs.new().set("data-input", name).set("value", value)) }) { mut b =>
+            for o in options {
+                let (v, words) = o.clone()
+                b.element_with("option", { mut t => t.attrs(html.Attrs.new().set("value", v)) }) { mut b => b.text(words) }
+            }
+        }
+    })
+}
+
+/// `12` of `333` as a percentage with one decimal.
+fn share(n: u64, all: u64) -> str {
+    let tenths = (n * 1000 + all / 2) / all
+    if tenths == 0 { "under 0.1%" } else { "${tenths / 10}.${tenths % 10}%" }
+}

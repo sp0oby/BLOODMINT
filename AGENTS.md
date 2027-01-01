@@ -21,11 +21,13 @@ This is an NFT mint page written in Blood, forked from BloodMint. The person you
 | The numbers and the color strip | `facts`, `phases` and `latest` in `page.blood` |
 | Connecting a phone | `walletconnect` in `drop.blood`, and where `link.pairing()` is used in `view` |
 | The live wall, and people's own pieces | `live`, `pieces` and `look_at` in `page.blood`, and `.live`, `.own` and `.solo` in `look.blood` |
+| The gallery | `gallery.blood`, and `.shelf` and `.closer` in `look.blood` |
+| The owner's page | `owner/` |
 | The library | Leave `blood3/` alone |
 
 ## Rules that keep it working
 
-- Keep every `data-on`, `data-key` and `data-forget` in `page.blood`. They connect the buttons to the code.
+- Keep every `data-on`, `data-key` and `data-forget` in `page.blood`, `gallery.blood` and `owner/owner.blood`. They connect the buttons to the code.
 - Keep the class names, or change them in both `look.blood` and `page.blood`.
 - Nothing in the panel should move while someone mints. Messages go in `.slot`, which always takes one line.
 - Keep the price on or next to the mint button, and keep the `.note` line. People need to see what they pay and why something failed.
@@ -34,6 +36,10 @@ This is an NFT mint page written in Blood, forked from BloodMint. The person you
 - In HTML, `html"..."` escapes what you put in it. Don't use `raw_trusted`.
 - Keep at least one backup RPC in `chain`, from a different provider than the first.
 - Don't put secrets in any file. Everything here ends up public, the RPC address included.
+- Don't set `gallery` until the art is revealed: the file tells everyone which piece is which.
+- After changing `Mint.sol`, follow `contracts/README.md`, or the owner page deploys the old one.
+- `dist-owner/` is for the owner's computer. Never upload it.
+- The person deploys and runs the mint from `blood run owner.main`, with their own wallet. Start it for them and say what to press.
 - Never deploy a contract, send a transaction or change `contract` to a live address unless the person asks for exactly that.
 
 ## Design

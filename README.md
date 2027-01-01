@@ -14,7 +14,7 @@
 </div>
 
 > [!WARNING]
-> **BloodMint is early (`0.6.3`) and will change, with no backward compatibility before `1.0`.**
+> **BloodMint is early (`0.7.0`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. Neither the page nor the sample contract is audited. Try your whole mint on a testnet first.
 
 Fork it, edit one file, and get a static mint page you can host anywhere. The page, its style and its settings are all Blood: no HTML, CSS or JavaScript files, and no npm.
@@ -23,7 +23,9 @@ Fork it, edit one file, and get a static mint page you can host anywhere. The pa
 
 ## What's inside
 
-- **The whole page in Blood.** What it shows, what its buttons do and how it looks. It compiles to a WebAssembly file of about 245 KB compressed.
+- **The whole page in Blood.** What it shows, what its buttons do and how it looks. It compiles to a WebAssembly file of about 257 KB compressed.
+- **A page to run it from.** Deploy the contract, open the mint, set prices, reveal the art and withdraw, all with your wallet. No Foundry, and no keys in a terminal.
+- **A gallery.** After the reveal, people can filter the collection by trait and sort it by rarity.
 - **Allowlist and public phases.** The page follows the contract, so it opens by itself when you change the phase.
 - **A rehearsal before every mint.** The page runs the mint against the chain first. If it would fail, the wallet never opens and the page says why.
 - **The reveal.** After a mint, the pieces you got take over the sheet, with their traits. If the art is still hidden, they appear by themselves once you reveal it.
@@ -183,108 +185,116 @@ If you need art first, [BloodLips](https://github.com/sp0oby/BLOODLIPS) turns la
 
 ## Go live
 
-### 1. Deploy a contract
-
-`contracts/` has a small ERC-721 built on OpenZeppelin, with an allowlist phase, a public phase and a limit per wallet. Edit the name, supply, prices, limit and royalty in `contracts/script/Deploy.s.sol`. If your art came from BloodLips, paste the hash from `build/provenance.txt` there too, with `0x` in front. Then, with [Foundry](https://getfoundry.sh):
+You run your mint from a page of its own. It opens on your computer, and visitors never see it:
 
 ```sh
-cd contracts
-forge install OpenZeppelin/openzeppelin-contracts@v5.6.1 foundry-rs/forge-std --no-git
-forge test
-cast wallet import deployer --interactive
-forge script script/Deploy.s.sol --rpc-url YOUR_RPC --account deployer --sender YOUR_ADDRESS --broadcast -g 900 --slow
+blood run owner.main     # then open http://localhost:4174
 ```
 
-`cast wallet import` asks for your private key and a password, and keeps the key encrypted on your computer. Later commands ask for that password.
+![The owner's page, filled in and ready to deploy](docs/owner.png)
 
-`-g 900` raises the gas limit. Ethereum's Glamsterdam upgrade charges more for new storage, and Foundry 1.7.1 still guesses by the old rules, so without it a deploy can run out of gas. You pay for the gas that's used, not the limit. On Sepolia, which has the upgrade, this contract used 14.3 million gas. Under the old rules it used 2.1 million.
+Your wallet confirms everything, so no key ever goes into a file or a terminal. Before each step, the page tries it against the chain and says so if it would fail. Do the whole thing on a testnet first: in `drop.blood`, use the Sepolia line for `chain`.
 
-`--slow` waits for each step before sending the next. Without it, an account that's been upgraded to a smart account, as MetaMask offers to do, gets "in-flight transaction limit reached". If that happens, the contract is there but its prices aren't set, and a price of 0 means free. Before you open the mint, set them with [the owner commands](#other-things-the-owner-can-do) below.
+### 1. Deploy your contract
 
-Use a testnet first. To use a contract of your own, see [Bring your own contract](#bring-your-own-contract).
+`contracts/` has a small ERC-721 built on OpenZeppelin, with an allowlist phase, a public phase and a limit per wallet. It's already compiled, so there's nothing else to install.
 
-### 2. Point the page at it
+1. In `drop.blood`, set your collection's `name` and the `chain` it goes on:
 
-In `drop.blood`, set `contract` to the address and `chain` to your network:
+   ```blood
+   chain: blood3.Chain { id: 8453, name: "Base", rpc: "https://your-rpc.example", explorer: "https://basescan.org", symbol: "ETH" }
+       .backed_by(["https://another-rpc.example"]),
+   ```
 
-```blood
-contract: "0x...",
-chain: blood3.Chain { id: 8453, name: "Base", rpc: "https://your-rpc.example", explorer: "https://basescan.org", symbol: "ETH" }
-    .backed_by(["https://another-rpc.example"]),
-```
+   Use your own RPC for a real mint, because the public ones are rate limited. Add at least one backup from a different company. Visitors can see the address, so restrict the key to your domain. The contract needs a chain with Ethereum's Cancun upgrade.
 
-Use your own RPC for a real mint, because the public ones are rate limited. Add at least one backup from a different company: the page switches when the first stops answering or says to slow down. Its address is visible to visitors, so restrict the key to your domain. The sample contract needs a chain with Ethereum's Cancun upgrade.
+2. Start the owner page, connect your wallet, and fill in the supply, prices and royalty. If your art came from BloodLips, paste the hash from `build/provenance.txt`. The wallet you connect becomes the owner.
+3. Press Deploy. It's one transaction, and the page shows what it costs first. Minting stays closed until you open it.
+4. The page gives you two lines, `contract` and `first_block`. Put them in `drop.blood`. They connect your mint page to the contract, and let people see everything they own.
 
-The deploy prints a `first_block`. Put that in `drop.blood` too, and people can open "Yours" to see everything they own.
+**Show the code on Etherscan.** People like to see it before they mint. On your contract's page, choose Contract, then Verify. Pick "Solidity (Standard-Json-Input)" and compiler `v0.8.30+commit.73712a01`, then upload `contracts/Mint.json`.
+
+If you change `Mint.sol`, [`contracts/README.md`](contracts/README.md) says how to compile it again. To use a contract of your own, see [Bring your own contract](#bring-your-own-contract).
+
+### 2. Set the allowlist, if you want one
+
+Put one address per line in `allowlist.txt` before you deploy, and it's included. To change it later, edit the file, start the owner page again and press "Use this list". Then build and upload your mint page again, because it carries the same file. Visitors can read the list.
+
+### 3. Put the page online
+
+Run `blood run -- build` and upload `dist/` to any static host. Don't upload `dist-owner/`: that one is yours. If your host lets you set headers, add `Content-Security-Policy: frame-ancestors 'none'` so other sites can't embed the page.
 
 **Phone wallets.** Get a free project ID at [dashboard.walletconnect.com](https://dashboard.walletconnect.com), allow only your own domain there, and put the ID in `walletconnect`. Without it, phone users open your page in their wallet app's own browser.
 
-### 3. Give it the art
+### 4. Open the mint
 
-Your contract needs the address of your metadata folder. In BloodLips, `blood run -- metadata` gets that folder ready. Upload it to IPFS, then:
+On the owner page, press "Open to the allowlist" or "Open to everyone". "Close" stops it again. The mint page follows within seconds.
 
-```sh
-cast send CONTRACT "setBaseURI(string)" "ipfs://YOUR_JSON_FOLDER/" --rpc-url YOUR_RPC --account deployer
-```
+### 5. Give it the art
 
-Keep the `/` at the end. The contract adds the token's number and `.json`. It also finds `collection.json` there, which BloodLips makes, so marketplaces get your collection's name, picture and links.
+Your contract needs the address of your metadata folder. In BloodLips, `blood run -- metadata` gets that folder ready. Upload it to IPFS, paste its address under Art, and check the first and last piece the page shows you. Then press "Reveal the art".
 
-**When to do it is up to you.** Set it before the mint and people see their piece right away, but anyone can also look through the whole collection first and pick their moment. Set it after the mint and it's a reveal: until then, the page says the art is still under wraps. When you set it, the contract tells marketplaces to refresh.
+**When to do it is up to you.** Do it before the mint and people see their piece right away, but anyone can also look through the whole collection first and pick their moment. Do it after the mint and it's a reveal: until then, the page says the art is still under wraps. The contract tells marketplaces to refresh.
 
-**While the art is hidden,** you can give every piece the same stand-in. Upload a picture, then a small file like this, and pass its address to `setHiddenURI`:
+**While the art is hidden,** you can give every piece the same stand-in. Upload a picture, then a small file like this, and give its address to the owner page:
 
 ```json
 { "name": "Still at the printer", "description": "The art is revealed after the mint.", "image": "ipfs://YOUR_PICTURE" }
 ```
 
-`lockMetadata()` stops the art from ever changing again.
+"Lock the art" stops it from ever changing again. Nobody can undo that.
 
 The page reads the art through the `gateways` in `drop.blood`, and moves on when one doesn't answer. Those are public and can be slow or turn visitors away, so put your IPFS service's own gateway first for a real mint.
 
-### 4. Set the allowlist
+### 6. Add the gallery
 
-Put one address per line in `allowlist.txt` and run `blood run -- check`. Store the root it prints:
+![The gallery, with a filter for each trait](docs/gallery.png)
 
-```sh
-cast send CONTRACT "setMerkleRoot(bytes32)" ROOT --rpc-url YOUR_RPC --account deployer
+Once the art is revealed, people can look through the whole collection, filter it by trait, and sort it by rarity. Copy `build/gallery.json` from BloodLips next to `drop.blood`, write its name there, then build and upload again:
+
+```blood
+gallery: "gallery.json",
 ```
 
-If you change the list, do both again. The list is published with the page, so visitors can read it.
-
-### 5. Upload
-
-Run `blood run -- build` and upload `dist/` to any static host. If your host lets you set headers, add `Content-Security-Policy: frame-ancestors 'none'` so other sites can't embed the page.
-
-### 6. Open the mint
-
-```sh
-cast send CONTRACT "setPhase(uint8)" 2 --rpc-url YOUR_RPC --account deployer
-```
-
-`1` opens it for the allowlist, `2` for everyone, and `0` closes it. The page follows within seconds.
+> [!IMPORTANT]
+> Not before the reveal. The file says which piece is which, and anyone can open it.
 
 ### 7. Take out the money
 
-What people pay stays in the contract until the owner moves it:
+What people pay stays in the contract until you move it. The owner page shows how much there is, and "Withdraw" sends all of it to the address you choose. Check the address first, because it can't be undone.
+
+The owner page also changes prices and the royalty, and mints pieces for you or your team for free.
+
+<details>
+<summary><b>The same from a terminal</b></summary>
+
+With [Foundry](https://getfoundry.sh), edit the values in `contracts/script/Deploy.s.sol`, then:
 
 ```sh
-cast send CONTRACT "withdraw(address)" YOUR_ADDRESS --rpc-url YOUR_RPC --account deployer
+cd contracts
+forge install OpenZeppelin/openzeppelin-contracts@v5.6.1 foundry-rs/forge-std --no-git
+cast wallet import deployer --interactive
+forge script script/Deploy.s.sol --rpc-url YOUR_RPC --account deployer --sender YOUR_ADDRESS --broadcast -g 900
 ```
 
-It sends everything to that address. Check the address first, because it can't be undone.
+`-g 900` raises the gas limit. Ethereum's Glamsterdam upgrade charges more for new storage, and Foundry 1.7.1 still guesses by the old rules. You pay for the gas that's used, not the limit.
 
-### Other things the owner can do
-
-They all go through `cast send CONTRACT ... --rpc-url YOUR_RPC --account deployer`:
+Everything after that is `cast send CONTRACT ... --rpc-url YOUR_RPC --account deployer`:
 
 | | |
 | --- | --- |
-| `"reserve(address,uint256)" ADDRESS 10` | Mint some to yourself or your team for free |
-| `"setPrices(uint256,uint256)" $(cast to-wei 0.02) $(cast to-wei 0.01)` | Change the public and allowlist price |
-| `"setRoyalty(address,uint96)" ADDRESS 500` | Ask marketplaces for 5% of each sale. It's up to them to pay it |
-| `"setHiddenURI(string)" "ipfs://..."` | Show one stand-in for every piece until you set the real art |
-| `"setContractURI(string)" "ipfs://..."` | Use a different file for your collection's details |
+| `"setPhase(uint8)" 2` | Open to everyone. `1` is the allowlist and `0` is closed |
+| `"setPrices(uint256,uint256)" $(cast to-wei 0.02) $(cast to-wei 0.01)` | The public and the allowlist price |
+| `"setMerkleRoot(bytes32)" ROOT` | The allowlist. `blood run -- check` prints the root |
+| `"setBaseURI(string)" "ipfs://YOUR_JSON_FOLDER/"` | The art. Keep the `/` at the end |
+| `"setHiddenURI(string)" "ipfs://..."` | One stand-in for every piece until then |
+| `"setContractURI(string)" "ipfs://..."` | Another file for your collection's details |
 | `"lockMetadata()"` | Fix the art's address for good |
+| `"setRoyalty(address,uint96)" ADDRESS 500` | Ask marketplaces for 5% of each sale |
+| `"reserve(address,uint256)" ADDRESS 10` | Mint some for free |
+| `"withdraw(address)" YOUR_ADDRESS` | Take out the money |
+
+</details>
 
 ### Bring your own contract
 
@@ -294,7 +304,7 @@ Make typed functions from your contract's ABI:
 blood run binder.main -- path/to/YourContract.json bloodmint.nft nft/nft.blood
 ```
 
-Then run `blood check`. If a name differs from the sample contract, it points at each call to change: most are in `sale` near the top of `page.blood`, and a few in `demo.blood`.
+Then run `blood check`. If a name differs from the sample contract, it points at each call to change: most are in `sale` near the top of `page.blood`, and a few in `demo.blood` and `owner/owner.blood`.
 
 ## How it works
 
@@ -303,15 +313,18 @@ Then run `blood check`. If a name differs from the sample contract, it points at
 | `drop.blood` | Your settings |
 | `page.blood` | The page: what it shows and what the buttons do |
 | `look.blood` | The style |
+| `gallery.blood` | The gallery |
+| `owner/` | The owner's page |
+| `contracts/` | The sample contract, its tests, and the compiled code the owner page deploys |
 | `AGENTS.md` | What a coding agent needs to know |
 | `demo.blood` | The pretend chain and wallet, also used by the tests |
 | `nft/nft.blood` | The contract as typed Blood functions, made from its ABI |
 | `main.blood`, `settings.blood`, `color.blood` | The commands, the checks, and the colors picked from the art |
-| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.4.1`, the library that talks to wallets and the chain |
+| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.5.0`, the library that talks to wallets and the chain |
 
 Browsers only let JavaScript talk to wallets, so the finished site has one script of about 150 lines. It comes from Blood3, carries messages and makes no decisions.
 
-`blood3/` is in the repo so a fork works right away. To fetch it from GitHub instead, delete the folder and `workspace.blood`, and copy the `deps` and `grants` from Blood3's README into `package.blood`. The ABI command stays in Blood3, so run it from a clone of that repo.
+`blood3/` is in the repo so a fork works right away.
 
 ## Limits
 
@@ -330,6 +343,13 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 No code is copied from other Blood projects.
 
 ## Changelog
+
+**0.7.0**
+
+- The owner page, `blood run owner.main`: deploy and run the whole mint with your wallet.
+- A gallery with trait filters and rarity, from BloodLips' `gallery.json`.
+- The contract takes its whole setup in the transaction that deploys it, so a deploy can't stop halfway with the price at 0. Contracts you've already deployed keep working.
+- The compiled contract and a file for verifying it on Etherscan are in `contracts/`.
 
 **0.6.3**
 

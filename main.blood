@@ -9,7 +9,7 @@ BloodMint: an NFT mint page in Blood
   blood run -- check    look over drop.blood and allowlist.txt, and show the allowlist root
 """
 
-fn allowlist() -> blood3.Allowlist needs { std.sys.Fs } fails { blood3.kit.Problem } {
+pub fn allowlist() -> blood3.Allowlist needs { std.sys.Fs } fails { blood3.kit.Problem } {
     match blood3.Allowlist.parse(blood3.kit.read_text("allowlist.txt")?) {
         .Ok(list) => list,
         .Err(line) => fail blood3.kit.Problem { msg: "allowlist.txt line $line isn't an address" },
@@ -32,6 +32,12 @@ fn build(d: Drop) needs { std.sys.Fs, std.sys.Process } fails { blood3.kit.Probl
     let assets: Vec<blood3.kit.Asset> = [
         blood3.kit.Asset { from: "allowlist.txt", to: "allowlist.txt" },
     ]
+    if !d.gallery.is_empty() {
+        let text = blood3.kit.read_text(d.gallery)?
+        if read_book(text) is .None { fail blood3.kit.Problem { msg: "\"${d.gallery}\" isn't a gallery.json from BloodLips" } }
+        if text.contains("REPLACE_ME") { fail blood3.kit.Problem { msg: "\"${d.gallery}\" still says REPLACE_ME. Run BloodLips' metadata command with your images' address, then copy the file again" } }
+        assets.push(blood3.kit.Asset { from: d.gallery.clone(), to: "gallery.json" })
+    }
     for f in fonts() { assets.push(blood3.kit.Asset { from: "fonts/${f.file}", to: "fonts/${f.file}" }) }
     for a in d.art {
         let bytes = blood3.kit.read("art/$a")?

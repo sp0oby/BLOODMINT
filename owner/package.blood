@@ -1,0 +1,13 @@
+/// The owner's page: deploy the contract and run the mint. It opens on your computer only.
+Package {
+    name: "owner"
+    entry: "owner.main"
+    ffi: Ffi { symbols: ["blood3_open", "blood3_step", "blood3_read"] }
+    deps: [
+        Dep { name: "blood3" },
+        Dep { name: "blood3.kit", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },
+        Dep { name: "bloodmint", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },
+        Dep { name: "html", source: .Blood },
+        Dep { name: "uint", source: .Blood },
+    ]
+}

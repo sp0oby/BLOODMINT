@@ -58,6 +58,14 @@ pub enum Tx {
     Done { hash: str, logs: Vec<Log> },
 }
 
+/// A contract that a transaction made.
+@derive(Copy, Eq, Show)
+pub struct Created {
+    at: Address,
+    /// The block it's in. Searches for its events can start there.
+    block: u64,
+}
+
 /// Why the last thing didn't work.
 @derive(Eq, Show)
 pub enum Failure {
@@ -191,6 +199,7 @@ pub struct Link {
     gone: u64,
     write: Option<Write>,
     now: Tx,
+    made: Option<Created>,
     seal: Signature,
     /// From the browser: the time in seconds, the site's host, and the page's address.
     clock: u64,
@@ -221,7 +230,7 @@ const REFRESH_EVERY: u64 = 3
 pub fn Link.new(chain: Chain) -> Link {
     let l = Link {
         chain: chain.clone(), offered: [], solo: false, chosen: "", connecting: false, who: .None, on_chain: .None, epoch: 0, round: 0, ticks: 0,
-        slots: [], routes: [], scans: [], phone: Phone.new(), sent_by: .None, sent_as: .None, gone: 0, write: .None, now: .None, seal: .None, clock: 0, host: "", page: "", problem: .None, next_id: 1, pending: [], calls: [],
+        slots: [], routes: [], scans: [], phone: Phone.new(), sent_by: .None, sent_as: .None, gone: 0, write: .None, now: .None, made: .None, seal: .None, clock: 0, host: "", page: "", problem: .None, next_id: 1, pending: [], calls: [],
     }
     know(mut l, chain)
     l
@@ -477,6 +486,9 @@ fn take_account(mut l: Link, accounts: std.json.Value) {
 /// The transaction the page is working on.
 pub fn Link.tx(l: Link) -> Tx { l.now.clone() }
 
+/// The contract the last finished transaction made, if it made one.
+pub fn Link.created(l: Link) -> Option<Created> { l.made }
+
 /// Whether the wallet has something open: a transaction, or a message to sign.
 pub fn Link.is_busy(l: Link) -> bool { if l.seal == .Waiting { return true }; match l.now { .None | .Done { .. } => false, _ => true } }
 
@@ -527,6 +539,7 @@ fn is_ready(l: Link) -> bool { l.who is .Some(_) && l.on_chain == .Some(l.chain.
 pub fn Link.send(mut l: Link, w: Write) {
     if l.is_busy() { return }
     l.now = .None
+    l.made = .None
     l.problem = .None
     if !is_ready(l) { l.problem = .Some(.NotConnected); return }
     if w.data is .None { l.problem = .Some(.BadArguments); return }
@@ -551,7 +564,8 @@ fn form_of(l: Link, w: Write, from: Address, for_wallet: bool) -> str {
         // A phone wallet is told the network separately.
         if l.chosen != PHONE { more.push(",\"chainId\":\"${quantity(uint.U256.from_u64(l.chain.id))}\"") }
     }
-    "{\"from\":\"${from.lower()}\",\"to\":\"${w.to.lower()}\",\"data\":\"${hex(w.data ?? [])}\",\"value\":\"${quantity(w.value)}\"$more}"
+    let to = if w.creates { "" } else { ",\"to\":\"${w.to.lower()}\"" }
+    "{\"from\":\"${from.lower()}\"$to,\"data\":\"${hex(w.data ?? [])}\",\"value\":\"${quantity(w.value)}\"$more}"
 }
 
 /// About what the network will charge for `w`, in wei, on top of any coins it carries. `None` while it's being
@@ -748,6 +762,7 @@ fn answer(mut l: Link, id: u64, ok: bool, v: std.json.Value) {
             if !ok || v.is_null() { return }
             if text_at(v, "status") == "0x1" {
                 l.now = .Done { hash, logs: logs_in(v) }
+                if Address.parse(text_at(v, "contractAddress")) is .Some(at) { l.made = .Some(Created { at, block: block_number(parse_quantity(text_at(v, "blockNumber")) ?? uint.U256.ZERO) }) }
                 l.write = .None
             } else { give_up(mut l, .FailedOnChain) }
             refresh(mut l)

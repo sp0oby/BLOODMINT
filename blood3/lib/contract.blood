@@ -18,6 +18,8 @@ pub struct Write {
     gas: Option<u64> = .None,
     max_fee: Option<uint.U256> = .None,
     tip: Option<uint.U256> = .None,
+    /// It puts a new contract on the chain. `to` means nothing then.
+    creates: bool = false,
 }
 
 /// Set the gas limit yourself.
@@ -43,6 +45,15 @@ pub fn Payable.paying(p: Payable, wei: uint.U256) -> Write { Write { to: p.to, d
 
 /// Plain coins to an address.
 pub fn transfer(to: Address, wei: uint.U256) -> Write { Write { to, data: .Some([]), value: wei } }
+
+/// Put a new contract on the chain. `code` is what the Solidity compiler made, and the rest is for its
+/// constructor. The generated `deploy` function fills those in for you. `Link.created` says where it went.
+pub fn create(code: Vec<u8>, kinds: Vec<Kind>, values: Vec<Value>) -> Write {
+    let body: Option<Vec<u8>> = try encode(kinds, values)
+    let data: Option<Vec<u8>> = .None
+    if body is .Some(args) { if !code.is_empty() { let all = code.clone(); all.push_bytes(args); data = .Some(move all) } }
+    Write { to: ZERO_ADDRESS, data, value: uint.U256.ZERO, creates: true }
+}
 
 /// The bytes of a call: the function's selector and its arguments.
 pub fn call_data(signature: str, kinds: Vec<Kind>, values: Vec<Value>) -> Option<Vec<u8>> {

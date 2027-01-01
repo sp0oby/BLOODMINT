@@ -59,6 +59,8 @@ fn Demo.answer(mut d: Demo, call: blood3.Call, quantity: u64, link: blood3.Link)
             return .Some(blood3.answer_events(logs, d.block))
         },
         "eth_call" => {},
+        // The page's own files are real.
+        "gallery.json" => return .None,
         // Nothing in a demo goes to a real chain.
         _ => return .Some("null"),
     }

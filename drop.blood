@@ -34,6 +34,11 @@ pub fn drop() -> Drop {
         // the ones they minted a moment ago. 0 turns that off.
         first_block: 0,
 
+        // Once your art is revealed, this can add a gallery with a filter for each trait and a rarity rank. Copy
+        // build/gallery.json from BloodLips next to this file, and write "gallery.json" here. Not before the
+        // reveal: the file tells anyone who opens it which piece is which.
+        gallery: "",
+
         // A free project ID from https://dashboard.walletconnect.com lets people connect a wallet app on their
         // phone. Allow only your own domain there. Empty turns it off.
         walletconnect: "",

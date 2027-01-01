@@ -11,13 +11,50 @@ contract MintTest is Test {
     address bo = address(0xB0B0);
 
     function setUp() public {
-        drop = new Mint("Test Print", "TEST", 10, 3, bytes32(0), address(this));
-        drop.setPrices(0.02 ether, 0.01 ether);
+        drop = new Mint(setup(address(this)));
         vm.deal(ana, 10 ether);
         vm.deal(bo, 10 ether);
     }
 
     receive() external payable {}
+
+    function setup(address owner) internal pure returns (Mint.Setup memory) {
+        return Mint.Setup({
+            name: "Test Print",
+            symbol: "TEST",
+            maxSupply: 10,
+            maxPerWallet: 3,
+            provenance: bytes32(uint256(7)),
+            owner: owner,
+            price: 0.02 ether,
+            allowlistPrice: 0.01 ether,
+            merkleRoot: bytes32(uint256(9)),
+            royaltyTo: address(0xCAFE),
+            royalty: 250
+        });
+    }
+
+    /// Mint.bin is what the owner page deploys. After changing Mint.sol, run the command in contracts/README.md.
+    function test_shippedCodeIsUpToDate() public view {
+        assertEq(vm.parseBytes(vm.trim(vm.readFile("Mint.bin"))), type(Mint).creationCode);
+    }
+
+    function test_everythingIsSetFromTheStart() public {
+        Mint fresh = new Mint(setup(ana));
+        assertEq(fresh.name(), "Test Print");
+        assertEq(fresh.symbol(), "TEST");
+        assertEq(fresh.maxSupply(), 10);
+        assertEq(fresh.maxPerWallet(), 3);
+        assertEq(fresh.provenance(), bytes32(uint256(7)));
+        assertEq(fresh.owner(), ana);
+        assertEq(fresh.price(), 0.02 ether);
+        assertEq(fresh.allowlistPrice(), 0.01 ether);
+        assertEq(fresh.merkleRoot(), bytes32(uint256(9)));
+        assertEq(uint256(fresh.phase()), 0);
+        (address to, uint256 amount) = fresh.royaltyInfo(1, 1 ether);
+        assertEq(to, address(0xCAFE));
+        assertEq(amount, 0.025 ether);
+    }
 
     function leaf(address who) internal pure returns (bytes32) {
         return keccak256(bytes.concat(keccak256(abi.encode(who))));

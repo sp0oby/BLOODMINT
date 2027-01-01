@@ -1,0 +1,29 @@
+namespace owner
+
+test "addresses of the art are put the way the contract wants them" {
+    let cid = "bafybeihwtso4cvbgmkpd7hqf7oppy2alinqep63w6srrcbjklh4nmkn2gi"
+    for s in [cid.clone(), "ipfs://$cid", "ipfs://$cid/"] { assert folder(s) == .Some("ipfs://$cid/") }
+    assert folder("https://a.test/meta") == .Some("https://a.test/meta/")
+    for bad in ["", "bafy", "my folder", "ipfs://$cid/1.json", "javascript://alert(1)"] { assert folder(bad) is .None }
+    assert file("ipfs://$cid/hidden.json") is .Some(_) && file("hidden.json") is .None
+}
+
+test "numbers are read strictly" {
+    assert hundredths("2.5") == .Some(uint.U256.from_u64(250)) && hundredths("100") is .Some(_)
+    for bad in ["100.01", "-1", "2.555", "5%", ""] { assert hundredths(bad) is .None }
+    assert whole("333") is .Some(_) && whole("1.5") is .None && coins("0.01") is .Some(_) && coins("0,01") is .None
+    assert hash("") is .Some(_) && hash("0xab") is .None && hash("zz") is .None
+}
+
+test "nothing can be deployed until the form makes sense" {
+    let p = Owner.new()
+    let l = blood3.Link.new(bloodmint.drop().chain)
+    assert p.launch(mut l) is .Err(_)
+    for pair in [("symbol", "T"), ("supply", "10"), ("price", "0.01")] { p.set(pair.0, pair.1) }
+    let .Err(why) = p.launch(mut l) else { fail std.NotFound {} }
+    // All that's left is the files and a wallet.
+    assert why.is_empty() || why.contains("Connect")
+    p.set("limit", "0")
+    let .Err(no) = p.launch(mut l) else { fail std.NotFound {} }
+    assert no.contains("1 or more")
+}

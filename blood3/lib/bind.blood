@@ -289,6 +289,19 @@ fn call_code(i: Item) -> str {
     "blood3.call_data(\"${signature(i)}\", ${kinds_code(i.inputs)}, [${std.text.join(values, ", ")}])"
 }
 
+/// `deploy`, from the constructor.
+fn deploy_code(i: Item) -> str {
+    let args = "code: Vec<u8>"
+    let values: Vec<str> = []
+    let names: Vec<str> = []
+    for p in i.inputs {
+        args.push(", ${p.name}: ${type_code(p.kind, p.tuple)}")
+        values.push(into_code(p.kind, p.tuple, p.name, 0))
+        names.push(p.kind.name())
+    }
+    "\n/// `constructor(${std.text.join(names, ",")})`\n///\n/// A new contract. `code` is its bytecode, from `forge inspect NAME bytecode`.\npub fn deploy($args) -> blood3.Write {\n    blood3.create(code, ${kinds_code(i.inputs)}, [${std.text.join(values, ", ")}])\n}\n"
+}
+
 fn function_code(i: Item, mut used: Vec<str>) -> str {
     let args = "c: Contract"
     for p in i.inputs { args.push(", ${p.name}: ${type_code(p.kind, p.tuple)}") }
@@ -408,7 +421,8 @@ pub fn bind(json: str, namespace_name: str, source: str) -> str fails { CannotBi
         let one = list.at_view(n)
         if one is .Some(v) {
             let what = json_text(v, "type")
-            if what != "function" && what != "event" && what != "error" { continue }
+            if what != "function" && what != "event" && what != "error" && what != "constructor" { continue }
+            if what == "constructor" { items.push(Item { what, inputs: params(v, "inputs", "setup")?, outputs: [], name: "", short: "", mutability: "" }); continue }
             let anonymous = v.get_view("anonymous")
             if anonymous is .Some(b) { if b.as_bool() ?? false { continue } }
             let name = json_text(v, "name")
@@ -428,6 +442,7 @@ pub fn bind(json: str, namespace_name: str, source: str) -> str fails { CannotBi
     }
     let used: Vec<str> = []
     for s in seen { used.push((s.split(":").get(0) ?? "").clone()) }
+    for i in items { if i.what == "constructor" { out.push(deploy_code(i)) } }
     for i in items { if i.what == "function" { out.push(function_code(i, mut used)) } }
     for i in items { if i.what == "event" { out.push(event_code(i, mut used)) } }
     let errors: Vec<Item> = []

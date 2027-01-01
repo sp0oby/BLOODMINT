@@ -47,3 +47,8 @@ pub fn answer_receipt(logs: Vec<Log>) -> str {
     for l in logs { all.push("{${log_body(l)}}") }
     "{\"status\":\"0x1\",\"logs\":[${std.text.join(all, ",")}]}"
 }
+
+/// The same, for a transaction that made a contract.
+pub fn answer_created(at: Address, block: u64) -> str {
+    "{\"status\":\"0x1\",\"contractAddress\":\"${at.lower()}\",\"blockNumber\":\"${quantity(uint.U256.from_u64(block))}\",\"logs\":[]}"
+}

@@ -20,6 +20,8 @@ pub struct Drop {
     chain: blood3.Chain,
     gateways: Vec<str>,
     first_block: u64,
+    /// BloodLips' gallery.json, or empty.
+    gallery: str = "",
     walletconnect: str,
     notes: Vec<Note>,
     links: Vec<Link>,

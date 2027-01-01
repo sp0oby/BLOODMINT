@@ -4,14 +4,14 @@ namespace bloodmint
 // The quick changes. Sizes and colors are plain CSS values.
 
 /// The name of the drop.
-const NAME_FONT: str = "\"League Gothic\", Impact, sans-serif"
+pub const NAME_FONT: str = "\"League Gothic\", Impact, sans-serif"
 /// Everything else.
-const TEXT_FONT: str = "\"Special Gothic\", Arial, sans-serif"
-const TEXT_SIZE: str = "20px"
+pub const TEXT_FONT: str = "\"Special Gothic\", Arial, sans-serif"
+pub const TEXT_SIZE: str = "20px"
 /// Round the buttons with "8px", or "99px" for pills.
-const CORNERS: str = "0"
+pub const CORNERS: str = "0"
 /// The space around the words.
-const EDGE: str = "28px"
+pub const EDGE: str = "28px"
 /// The gap between pieces on the sheet.
 const GAP: str = "0"
 /// Behind minted pieces, and the part of the strip that isn't sold yet. Six hex digits.
@@ -23,10 +23,10 @@ const COLUMNS: u64 = 0
 /// The height of the row above the sheet.
 const TABS: str = "52px"
 
-struct Font { family: str, file: str }
+pub struct Font { family: str, file: str }
 
 /// The fonts in fonts/ that the page loads. To use another, add its .woff2 file there and a line here.
-fn fonts() -> Vec<Font> {
+pub fn fonts() -> Vec<Font> {
     [
         Font { family: "League Gothic", file: "league-gothic.woff2" },
         Font { family: "Special Gothic", file: "special-gothic.woff2" },
@@ -46,7 +46,7 @@ fn columns(pieces: u64) -> u64 {
 
 /// The name's size, as a share of the panel: as big as its longest word allows. League Gothic is narrow, so
 /// with a wider font, make both numbers smaller: 16 and 104 suit a very wide one.
-fn name_size(name: str) -> u64 {
+pub fn name_size(name: str) -> u64 {
     let longest: u64 = 1
     for word in name.split(" ") { longest = std.num.max(longest, word.len()) }
     std.num.min(28, 190 / longest)
@@ -183,6 +183,30 @@ main:is([data-status="Checking"], [data-status="Signing"], [data-status="Sent"])
 .sheet figcaption { flex: none; display: flex; flex-wrap: wrap; gap: 0 .8em; padding: 5px 10px; font-size: 16px; white-space: nowrap; overflow: hidden; }
 .live figcaption { justify-content: space-between; flex-wrap: nowrap; }
 .solo figcaption { min-height: 64px; align-content: center; gap: 2px 1.2em; padding: 8px 16px; font-size: 17px; white-space: normal; }
+/* The gallery. */
+.shelf, .closer { background: $WALL; color: ${readable_on(WALL)}; }
+.shelf { display: block; overflow: auto; }
+.filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px 12px; padding: 14px 16px 10px; }
+.filters span { display: block; font-size: 15px; }
+.filters select { width: 100%; height: 42px; padding: 0 8px; border: 2px solid; border-radius: min($CORNERS, 21px); background: $WALL; color: inherit; font: inherit; }
+.shelf > p { padding: 0 16px 12px; }
+.shelf > p button { margin-left: .8em; text-decoration: underline; text-underline-offset: 4px; }
+.shelves { display: grid; grid-template-columns: repeat(4, 1fr); }
+.shelves button { min-width: 0; text-align: left; }
+.sheet .shelves figure > div { flex: none; aspect-ratio: 1; }
+.sheet .shelves figcaption { justify-content: space-between; }
+.shelves button:hover figcaption { text-decoration: underline; text-underline-offset: 4px; }
+.shelves button:focus-visible { outline: 4px solid; outline-offset: -4px; }
+.further { display: block; width: calc(100% - 32px); min-height: 52px; margin: 16px; border: 2px solid; border-radius: $CORNERS; font-weight: 700; }
+.closer { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
+.closer figure { min-height: 0; }
+.closer img { width: 100%; height: 100%; object-fit: contain; }
+.closer .facts { padding: 14px 16px; }
+.closer .facts dl { columns: 2; column-gap: 32px; }
+.closer .facts dl > div { break-inside: avoid; }
+.closer h2 { font-size: 1.1em; margin-bottom: 4px; }
+.closer button { margin-top: 12px; min-height: 36px; text-decoration: underline; text-underline-offset: 4px; }
+
 /* A piece whose art isn't out yet: a blank print with its number. */
 .blank > div { background: var(--panel, #fff); color: var(--ink, #000); box-shadow: inset 0 0 0 1px; }
 .blank > div span { font: 400 min(40cqw, 60cqh)/1 $NAME_FONT; }
@@ -201,6 +225,11 @@ main:is([data-status="Checking"], [data-status="Signing"], [data-status="Sent"])
   h1 { font-size: ${name_size(name)}cqi; }
   .live figcaption { font-size: 13px; gap: .4em; padding: 4px 6px; }
   .press { min-height: 60px; }
+  .tabs { overflow-x: auto; }
+  .tabs button { padding: 0 12px; }
+  .shelf, .closer { aspect-ratio: auto; }
+  .shelves { grid-template-columns: repeat(2, 1fr); }
+  .closer .facts dl { columns: 1; }
 }
 
 """)

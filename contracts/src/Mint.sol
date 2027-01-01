@@ -43,17 +43,29 @@ contract Mint is ERC721, ERC2981, IERC4906, Ownable2Step {
     event PhaseSet(Phase phase);
     event ContractURIUpdated();
 
-    constructor(
-        string memory name_,
-        string memory symbol_,
-        uint256 maxSupply_,
-        uint256 maxPerWallet_,
-        bytes32 provenance_,
-        address owner_
-    ) ERC721(name_, symbol_) Ownable(owner_) {
-        maxSupply = maxSupply_;
-        maxPerWallet = maxPerWallet_;
-        provenance = provenance_;
+    /// Everything the collection starts with, set in the transaction that deploys it. Minting starts closed.
+    struct Setup {
+        string name;
+        string symbol;
+        uint256 maxSupply;
+        uint256 maxPerWallet;
+        bytes32 provenance;
+        address owner;
+        uint256 price;
+        uint256 allowlistPrice;
+        bytes32 merkleRoot;
+        address royaltyTo;
+        uint96 royalty;
+    }
+
+    constructor(Setup memory s) ERC721(s.name, s.symbol) Ownable(s.owner) {
+        maxSupply = s.maxSupply;
+        maxPerWallet = s.maxPerWallet;
+        provenance = s.provenance;
+        price = s.price;
+        allowlistPrice = s.allowlistPrice;
+        merkleRoot = s.merkleRoot;
+        if (s.royalty != 0) _setDefaultRoyalty(s.royaltyTo, s.royalty);
     }
 
     function mint(uint256 quantity) external payable {

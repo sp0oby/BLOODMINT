@@ -33,6 +33,8 @@ pub struct Site {
     assets: Vec<Asset> = [],
     /// Other sites the page may fetch data and pictures from, such as an IPFS gateway, or `blood3.RELAY`.
     allow: Vec<str> = [],
+    /// The folder it's written to. Anything in there is replaced.
+    out: str = "dist",
 }
 
 /// The scheme and host of a web address.
@@ -105,30 +107,30 @@ fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Problem } {
 }
 
 /// Compile the page to WebAssembly.
-fn compile(entry: str) needs { std.sys.Process } fails { Problem } {
+fn compile(entry: str, out: str) needs { std.sys.Process } fails { Problem } {
     let cmd = std.sys.command("blood")
-    for a in ["build", entry.clone(), "--opt", "z", "--lto", "full", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", "dist/page.wasm"] { std.sys.arg(mut cmd, a) }
+    for a in ["build", entry.clone(), "--opt", "z", "--lto", "full", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", "$out/page.wasm"] { std.sys.arg(mut cmd, a) }
     let done = std.sys.Process.run_status(cmd) catch {
         std.sys.IoError { .. } => fail Problem { msg: "can't run \"blood\". Is it on your PATH?" },
     }
     if !(done.status is .Code(0)) { fail Problem { msg: "the page didn't compile. It needs Clang and wasm-ld (LLVM's lld).\n${done.stderr}" } }
 }
 
-/// Write the whole site to `dist/`, replacing what was there.
+/// Write the whole site to `dist/`, or the folder in `out`, replacing what was there.
 pub fn build(s: Site) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
     if !s.chain.rpc.is_empty() && !is_web_address(s.chain.rpc) { fail Problem { msg: "the RPC \"${s.chain.rpc}\" must be a full https:// address" } }
     for b in s.chain.backups { if !is_web_address(b) { fail Problem { msg: "the backup RPC \"$b\" must be a full https:// address" } } }
     for c in s.chains { for r in c.rpcs() { if !is_web_address(r) { fail Problem { msg: "the RPC \"$r\" must be a full https:// address" } } } }
     for a in s.allow { if !is_web_address(a) && !(a.starts_with("wss://") && is_web_address("https://${a[6..a.len()]}")) && !(a.starts_with("ws://localhost:") && is_web_address("http://${a[5..a.len()]}")) { fail Problem { msg: "\"$a\" must be a full https:// or wss:// address" } } }
     try {
-        if std.sys.Fs.exists("dist")? { std.sys.Fs.remove_tree("dist")? }
-        std.sys.Fs.make_dir_all("dist")?
-    } catch { std.sys.IoError { .. } => fail Problem { msg: "can't create the folder \"dist\"" } }
-    compile(s.entry)?
-    for a in s.assets { save("dist/${a.to}", read(a.from)?)? }
-    save("dist/index.html", std.bytes.of_str(document(s)))?
-    save("dist/style.css", std.bytes.of_str(s.css))?
-    save("dist/host.js", std.bytes.of_str(HOST_JS))?
+        if std.sys.Fs.exists(s.out)? { std.sys.Fs.remove_tree(s.out)? }
+        std.sys.Fs.make_dir_all(s.out)?
+    } catch { std.sys.IoError { .. } => fail Problem { msg: "can't create the folder \"${s.out}\"" } }
+    compile(s.entry, s.out)?
+    for a in s.assets { save("${s.out}/${a.to}", read(a.from)?)? }
+    save("${s.out}/index.html", std.bytes.of_str(document(s)))?
+    save("${s.out}/style.css", std.bytes.of_str(s.css))?
+    save("${s.out}/host.js", std.bytes.of_str(HOST_JS))?
 }
 
 /// Turn a contract's ABI into a Blood file.
