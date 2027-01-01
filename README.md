@@ -117,7 +117,7 @@ const NAME_FONT: str = "\"My Font\", sans-serif"
 Font { family: "My Font", file: "my-font.woff2" },
 ```
 
-Check that its license lets you put it on a website.
+If the name comes out too big or too small, change the two numbers in `name_size`. Check that the font's license lets you put it on a website.
 
 **4. Your words and layout.** In [`page.blood`](page.blood), `view` is the page, `button` is what the button says, and `help` is the line above it. Move or rewrite anything, but keep the `data-on` and `data-key` attributes.
 
@@ -205,7 +205,7 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 - **[Blood](https://github.com/anomalyco/blood)** by Anomaly (MIT). BloodMint depends on its `html`, `http`, `image` and `uint` packages.
 - **[Blood3](https://github.com/sp0oby/BLOOD3)** (MIT), included in `blood3/`.
 - **[OpenZeppelin Contracts](https://github.com/OpenZeppelin/openzeppelin-contracts)** (MIT). The sample contract is built on them.
-- **[Special Gothic](https://github.com/AlistairMcCready/Special-Gothic)** is the typeface, under the [SIL Open Font License](fonts/LICENSE.txt). The wordmark is drawn from [DM Sans](https://github.com/googlefonts/dm-fonts), under the same license.
+- **[League Gothic](https://github.com/theleagueof/league-gothic)** and **[Special Gothic](https://github.com/AlistairMcCready/Special-Gothic)** are the typefaces, both under the SIL Open Font License ([one](fonts/league-gothic-LICENSE.txt), [two](fonts/special-gothic-LICENSE.txt)). The wordmark is drawn from [DM Sans](https://github.com/googlefonts/dm-fonts), under the same license.
 
 No code is copied from other Blood projects.
 

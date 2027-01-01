@@ -4,7 +4,7 @@ namespace bloodmint
 // The quick changes. Sizes and colors are plain CSS values.
 
 /// The name of the drop.
-const NAME_FONT: str = "\"Special Gothic Expanded One\", \"Arial Black\", sans-serif"
+const NAME_FONT: str = "\"League Gothic\", Impact, sans-serif"
 /// Everything else.
 const TEXT_FONT: str = "\"Special Gothic\", Arial, sans-serif"
 const TEXT_SIZE: str = "20px"
@@ -24,7 +24,7 @@ struct Font { family: str, file: str }
 /// The fonts in fonts/ that the page loads. To use another, add its .woff2 file there and a line here.
 fn fonts() -> Vec<Font> {
     [
-        Font { family: "Special Gothic Expanded One", file: "special-gothic-expanded.woff2" },
+        Font { family: "League Gothic", file: "league-gothic.woff2" },
         Font { family: "Special Gothic", file: "special-gothic.woff2" },
     ]
 }
@@ -40,11 +40,12 @@ fn columns(pieces: u64) -> u64 {
     n
 }
 
-/// The name's size, as a share of the panel: as big as its longest word allows.
+/// The name's size, as a share of the panel: as big as its longest word allows. League Gothic is narrow, so
+/// with a wider font, make both numbers smaller: 16 and 104 suit a very wide one.
 fn name_size(name: str) -> u64 {
     let longest: u64 = 1
     for word in name.split(" ") { longest = std.num.max(longest, word.len()) }
-    std.num.min(16, 104 / longest)
+    std.num.min(28, 190 / longest)
 }
 
 fn css(name: str, inks: Vec<Ink>) -> str {
@@ -66,7 +67,7 @@ main { display: flex; min-height: 100dvh; }
 /* The words. */
 .panel { flex: 1; min-width: 360px; container-type: inline-size; }
 .words { display: flex; flex-direction: column; justify-content: space-between; gap: $EDGE; min-height: 100dvh; padding: $EDGE; }
-h1 { margin: -.12em 0 .3em -.04em; font: 400 ${name_size(name)}cqi/.95 $NAME_FONT; letter-spacing: -.02em; text-wrap: balance; overflow-wrap: anywhere; }
+h1 { margin: -.06em 0 .16em -.02em; font: 400 ${name_size(name)}cqi/.95 $NAME_FONT; text-wrap: balance; overflow-wrap: anywhere; }
 header p { max-width: 30em; }
 header p + p { margin-top: .6em; }
 
