@@ -21,6 +21,6 @@ contract Deploy is Script {
         drop.setPrices(PRICE, ALLOWLIST_PRICE);
         if (MERKLE_ROOT != 0) drop.setMerkleRoot(MERKLE_ROOT);
         vm.stopBroadcast();
-        console.log("Put this in mint.toml:", address(drop));
+        console.log("Put this in drop.blood, as the contract:", address(drop));
     }
 }

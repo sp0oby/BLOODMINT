@@ -138,7 +138,7 @@ cd contracts
 forge install OpenZeppelin/openzeppelin-contracts@v5.6.1 foundry-rs/forge-std --no-git
 forge test
 cast wallet import deployer --interactive
-forge script script/Deploy.s.sol --rpc-url YOUR_RPC --account deployer --broadcast
+forge script script/Deploy.s.sol --rpc-url YOUR_RPC --account deployer --sender YOUR_ADDRESS --broadcast
 ```
 
 Use a testnet first. To use a contract of your own, see [Bring your own contract](#bring-your-own-contract).
