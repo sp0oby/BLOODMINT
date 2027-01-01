@@ -14,7 +14,7 @@
 </div>
 
 > [!WARNING]
-> **BloodMint is early (`0.6.1`) and will change, with no backward compatibility before `1.0`.**
+> **BloodMint is early (`0.6.2`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. Neither the page nor the sample contract is audited. Try your whole mint on a testnet first.
 
 Fork it, edit one file, and get a static mint page you can host anywhere. The page, its style and its settings are all Blood: no HTML, CSS or JavaScript files, and no npm.
@@ -132,6 +132,7 @@ notes: [Note { title: "What do I get?", text: "..." }],
 | `NAME_FONT`, `TEXT_FONT`, `TEXT_SIZE` | The type |
 | `CORNERS` | `"0"` is square, `"99px"` makes pills |
 | `EDGE`, `GAP` | Space around the words, and between pieces |
+| `WALL` | The color behind minted pieces |
 | `SHEET_SIDE` | `"left"` or `"right"` |
 | `COLUMNS` | Pieces per row, or `0` for the squarest sheet |
 
@@ -152,6 +153,29 @@ If the name comes out too big or too small, change the two numbers in `name_size
 Stop the server and run `blood run -- serve` again to see a change. For a different kind of page, such as a single image, set `art` to one file. The sheet takes care of itself.
 
 ![One piece opened, with the panel in its color](docs/open.png)
+
+It doesn't have to look like ours. This is the same page with other art, a system font, round corners, a dark `WALL`, no `notes`, and a dozen lines added after the rest of the CSS in `look.blood`. Nothing about how it mints was touched:
+
+![A different collection: one centered column on a dark background](docs/another.png)
+
+<details>
+<summary><b>The CSS for that</b></summary>
+
+```css
+main { display: block; max-width: 620px; margin: 0 auto; padding: 48px 20px; }
+.stage { position: static; width: 100%; }
+.sheet { border-radius: 28px; }
+.tabs { justify-content: center; margin-bottom: 12px; }
+.tabs button { border-radius: 99px; }
+.words, .words > section { position: static; min-height: 0; padding: 0; background: none; }
+.words { padding-top: 28px; text-align: center; }
+.facts dt { text-align: left; }
+header p { margin: 0 auto; }
+.bar { display: none; }
+.slot, .links { justify-content: center; }
+```
+
+</details>
 
 If you need art first, [BloodLips](https://github.com/sp0oby/BLOODLIPS) turns layers into a collection with metadata that fits this contract.
 
@@ -304,6 +328,11 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 No code is copied from other Blood projects.
 
 ## Changelog
+
+**0.6.2**
+
+- `WALL` in `look.blood` sets the color behind minted pieces.
+- A second look in the README.
 
 **0.6.1**
 

@@ -14,6 +14,8 @@ const CORNERS: str = "0"
 const EDGE: str = "28px"
 /// The gap between pieces on the sheet.
 const GAP: str = "0"
+/// Behind minted pieces, and the part of the strip that isn't sold yet. Six hex digits.
+const WALL: str = "#ffffff"
 /// "right" or "left" of the words. On a phone the art always comes first.
 const SHEET_SIDE: str = "right"
 /// Pieces per row. Zero picks the squarest sheet.
@@ -103,7 +105,7 @@ header p + p { margin-top: .6em; }
 .bar { position: relative; display: flex; height: 26px; border: 2px solid; margin-bottom: 6px; }
 .bar i { flex: 1; }
 .bar svg { position: absolute; width: 100%; height: 100%; }
-.bare { fill: #fff; }
+.bare { fill: $WALL; }
 .facts dl > div { display: grid; grid-template-columns: 6em 1fr; min-height: 1.9em; align-items: center; border-bottom: 1px solid color-mix(in srgb, currentColor 35%, transparent); }
 .facts dd { display: flex; justify-content: space-between; gap: .6em; white-space: nowrap; }
 .facts .now { font-weight: 700; }
@@ -164,7 +166,7 @@ main:is([data-status="Checking"], [data-status="Signing"], [data-status="Sent"])
 @media (pointer: coarse) { .scanner, .on-computer { display: none; } .scanner + .sheet { display: grid; } .on-phone { display: block; } }
 
 /* Minted pieces, in place of the sheet. Every cell keeps its size, so nothing moves while the art loads. */
-.live, .own, .solo { background: #fff; color: #000; }
+.live, .own, .solo { background: $WALL; color: ${readable_on(WALL)}; }
 .live { grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); }
 .solo { grid-template-columns: 1fr; grid-template-rows: 1fr; }
 .own { align-content: start; overflow: auto; }
