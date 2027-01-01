@@ -151,8 +151,8 @@ main:is([data-status="Checking"], [data-status="Signing"], [data-status="Sent"])
 @keyframes open { from { transform: scale(calc(1 / $cols), calc(1 / $rows)); } }
 /* Connecting a phone. A scanner needs the code dark on white. */
 .scanner { grid-template-columns: 1fr; place-items: center; background: #fff; color: #000; }
-.scanner > div { width: min(70%, 62dvh); }
-.scanner p { padding: 0 8%; margin-top: 10px; }
+.scanner > div { width: min(80%, 300px); }
+.scanner p { padding: 0 20px; margin-top: 6px; font-size: 17px; }
 .scanner button { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; margin-right: .5em; min-height: 32px; }
 .scanner button:hover { text-decoration-thickness: 3px; }
 .qr { display: block; width: 100%; }

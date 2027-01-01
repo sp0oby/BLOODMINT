@@ -14,7 +14,7 @@
 </div>
 
 > [!WARNING]
-> **BloodMint is early (`0.6.0`) and will change, with no backward compatibility before `1.0`.**
+> **BloodMint is early (`0.6.1`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. Neither the page nor the sample contract is audited. Try your whole mint on a testnet first.
 
 Fork it, edit one file, and get a static mint page you can host anywhere. The page, its style and its settings are all Blood: no HTML, CSS or JavaScript files, and no npm.
@@ -289,7 +289,7 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 
 ## Limits
 
-- **WalletConnect hasn't met every wallet.** It's tested against an older release of WalletConnect's wallet library and a stand-in for their relay. Try it with real phones before you launch.
+- **WalletConnect hasn't met every wallet.** It has connected a real phone through WalletConnect's own relay, and it's tested against an older release of their wallet library. Try it with the wallets your people use before you launch.
 - **The page trusts your RPCs** for what it shows. The wallet still shows the real transaction before signing.
 - **Minting costs gas.** On Ethereum the sample contract used about 118,000 gas for a first mint of one and 151,000 for three, before the Glamsterdam upgrade. Expect more on a chain that has it.
 - **The allowlist is a list of addresses** with one shared limit, not an amount per address.
@@ -304,6 +304,10 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 No code is copied from other Blood projects.
 
 ## Changelog
+
+**0.6.1**
+
+- A smaller code for phone wallets.
 
 **0.6.0**
 
