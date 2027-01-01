@@ -39,6 +39,18 @@ Fork it, edit one file, and get a static mint page you can host anywhere. The pa
 - **Ready for marketplaces.** The sample contract gives them your collection's details and royalty, and tells them to look again when you reveal the art.
 - **Any EVM chain.** Ethereum is the default. Another chain is one line.
 
+## The kit
+
+| | |
+| --- | --- |
+| [BloodLips](https://github.com/sp0oby/BLOODLIPS) | Turns your layers into the collection: images, metadata, rarity |
+| **BloodMint** (this one) | The contract, and the page people mint from |
+| [Blood3](https://github.com/sp0oby/BLOOD3) | The library underneath, for building any other page that talks to a chain |
+
+Art already done? Start here. If not, start with BloodLips and come back at [Go live](#go-live).
+
+You also need an IPFS service for the art, [Foundry](https://getfoundry.sh) to deploy the contract, and any static web host.
+
 ## Quick start
 
 1. Install Clang and `wasm-ld`, then Blood `0.0.30`:
