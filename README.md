@@ -26,8 +26,9 @@ Fork it, edit one file, and get a static mint page you can host anywhere. The pa
 - **The whole page in Blood.** What it shows, what its buttons do and how it looks. It compiles to a 280 KB WebAssembly file (about 115 KB compressed).
 - **Allowlist and public phases.** The page follows the contract, so it opens by itself when you change the phase.
 - **A rehearsal before every mint.** The page runs the mint against the chain first. If it would fail, the wallet never opens and the page says why.
+- **The reveal.** After a mint, the pieces you got take over the sheet, with their traits. If the art is still hidden, they appear by themselves once you reveal it.
 - **Any browser wallet.** It finds installed wallets through EIP-6963, and switches or adds the network when needed.
-- **A locked-down page.** Its security policy lets it contact your RPC and nothing else.
+- **A locked-down page.** Its security policy lets it contact your RPC and your IPFS gateway, and nothing else.
 - **No keys.** The wallet does all the signing.
 - **The art is the design.** Your pieces sit edge to edge like an uncut sheet of prints. Click one and it fills the sheet, and the panel turns its strongest color. Swap the images and the whole page changes.
 - **Any EVM chain.** Ethereum is the default. Another chain is one line.
@@ -125,7 +126,7 @@ Stop the server and run `blood run -- serve` again to see a change. For a differ
 
 ![One piece opened, with the panel in its color](docs/open.png)
 
-If you need art first, [BloodLips](https://github.com/sp0oby/BLOODLIPS) generates layered collections in Blood.
+If you need art first, [BloodLips](https://github.com/sp0oby/BLOODLIPS) turns layers into a collection with metadata that fits this contract.
 
 ## Go live
 
@@ -138,8 +139,12 @@ cd contracts
 forge install OpenZeppelin/openzeppelin-contracts@v5.6.1 foundry-rs/forge-std --no-git
 forge test
 cast wallet import deployer --interactive
-forge script script/Deploy.s.sol --rpc-url YOUR_RPC --account deployer --sender YOUR_ADDRESS --broadcast
+forge script script/Deploy.s.sol --rpc-url YOUR_RPC --account deployer --sender YOUR_ADDRESS --broadcast -g 900
 ```
+
+`cast wallet import` asks for your private key and a password, and keeps the key encrypted on your computer. Later commands ask for that password.
+
+`-g 900` raises the gas limit. Ethereum's Glamsterdam upgrade charges more for new storage, and Foundry 1.7.1 still guesses by the old rules, so without it a deploy can run out of gas. You pay for the gas that's used, not the limit. On Sepolia, which has the upgrade, this deploy used 12.0 million gas. Under the old rules it used 1.7 million.
 
 Use a testnet first. To use a contract of your own, see [Bring your own contract](#bring-your-own-contract).
 
@@ -154,15 +159,29 @@ chain: blood3.Chain { id: 8453, name: "Base", rpc: "https://your-rpc.example", e
 
 Use your own RPC for a real mint, because the public ones are rate limited. Its address is visible to visitors, so restrict the key to your domain. The sample contract needs a chain with Ethereum's Cancun upgrade.
 
-### 3. Set the allowlist
+### 3. Give it the art
+
+Your contract needs the address of your metadata folder. In BloodLips, `blood run -- metadata` gets that folder ready. Upload it to IPFS, then:
+
+```sh
+cast send CONTRACT "setBaseURI(string)" "ipfs://YOUR_JSON_FOLDER/" --rpc-url YOUR_RPC --account deployer
+```
+
+Keep the `/` at the end. The contract adds the token's number and `.json`.
+
+**When to do it is up to you.** Set it before the mint and people see their piece right away, but anyone can also look through the whole collection first and pick their moment. Set it after the mint and it's a reveal: until then, the page says the art is still under wraps. `lockMetadata()` stops the address from ever changing again.
+
+The page reads the art through the `gateway` in `drop.blood`. The public one can be slow, so use the one from your IPFS service for a real mint.
+
+### 4. Set the allowlist
 
 Put one address per line in `allowlist.txt` and run `blood run -- check`. Store the root it prints with `setMerkleRoot`. The list is published with the page, so visitors can read it.
 
-### 4. Upload
+### 5. Upload
 
 Run `blood run -- build` and upload `dist/` to any static host. If your host lets you set headers, add `Content-Security-Policy: frame-ancestors 'none'` so other sites can't embed the page.
 
-### 5. Open the mint
+### 6. Open the mint
 
 Call `setPhase(1)` for the allowlist, `setPhase(2)` for the public and `setPhase(0)` to close.
 
@@ -187,7 +206,7 @@ Then run `blood check`. If a name differs from the sample contract, it points at
 | `demo.blood` | The pretend chain and wallet, also used by the tests |
 | `nft/nft.blood` | The contract as typed Blood functions, made from its ABI |
 | `main.blood`, `settings.blood`, `color.blood` | The commands, the checks, and the colors picked from the art |
-| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.1.0`, the library that talks to wallets and the chain |
+| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.2.1`, the library that talks to wallets and the chain |
 
 Browsers only let JavaScript talk to wallets, so the finished site has one script of about 120 lines. It comes from Blood3, carries messages and makes no decisions.
 
@@ -197,7 +216,7 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 
 - **No WalletConnect.** On a phone, people open the page in their wallet app's own browser.
 - **The page trusts your RPC** for what it shows. The wallet still shows the real transaction before signing.
-- **Minting costs gas.** On Ethereum the sample contract used about 118,000 gas for a first mint of one and 151,000 for three.
+- **Minting costs gas.** On Ethereum the sample contract used about 118,000 gas for a first mint of one and 151,000 for three, before the Glamsterdam upgrade. Expect more on a chain that has it.
 - **The allowlist is a list of addresses** with one shared limit, not an amount per address.
 
 ## Credits

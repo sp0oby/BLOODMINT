@@ -72,6 +72,38 @@ pub enum Failure {
     Other,
 }
 
+/// The wallet's logo as an image, or `None` if it didn't give a usable one. Style it as `img`.
+pub fn Wallet.logo(w: Wallet) -> Option<html.Html> {
+    if w.icon.is_empty() { return .None }
+    .Some(inert_image(w.icon, ""))
+}
+
+/// An `img` from a `data:` address that `safe_icon` has checked.
+fn inert_image(src: str, alt: str) -> html.Html {
+    html.build({ mut b => b.void_element_with("img", { mut t =>
+        t.attrs(html.Attrs.new().raw_trusted("src", src).set("alt", alt))
+    }) })
+}
+
+/// `html` refuses every `data:` address written as text, because some can run code. A picture inside an
+/// `img` can't, so wallet logos are let through if that's all they are.
+fn safe_icon(raw: str, most: u64 = 200_000) -> str {
+    let s = raw.trim().clone()
+    let low = std.text.ascii_lower_str(s[0..std.num.min(s.len(), 24)].clone())
+    let known = false
+    for kind in ["svg+xml", "png", "jpeg", "jpg", "webp", "gif", "avif"] {
+        if low.starts_with("data:image/$kind,") || low.starts_with("data:image/$kind;") { known = true }
+    }
+    if !known || s.len() > most { return "" }
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        // Anything that could end the attribute, or isn't allowed in an address, is percent-encoded.
+        if b > 32 && b < 127 && b != '"' && b != '\'' && b != '<' && b != '>' && b != '`' { out.push_byte(b) } else { out.push("%${std.enc.hex_str([b])}") }
+    }
+    out
+}
+
 enum Ask {
     Slot { key: str },
     Connect { epoch: u64 },
@@ -81,6 +113,7 @@ enum Ask {
     Rehearse { epoch: u64 },
     Send,
     Receipt,
+    Seal { epoch: u64, by: Address, text: str },
 }
 
 struct Pending {
@@ -118,6 +151,11 @@ pub struct Link {
     slots: Vec<Slot>,
     write: Option<Write>,
     now: Tx,
+    seal: Signature,
+    /// From the browser: the time in seconds, the site's host, and the page's address.
+    clock: u64,
+    host: str,
+    page: str,
     problem: Option<Failure>,
     next_id: u64,
     pending: Vec<Pending>,
@@ -141,7 +179,7 @@ const REFRESH_EVERY: u64 = 3
 pub fn Link.new(chain: Chain) -> Link {
     Link {
         chain: chain.clone(), offered: [], solo: false, chosen: "", connecting: false, who: .None, on_chain: .None, epoch: 0, round: 0, ticks: 0,
-        slots: [], write: .None, now: .None, problem: .None, next_id: 1, pending: [], calls: [],
+        slots: [], write: .None, now: .None, seal: .None, clock: 0, host: "", page: "", problem: .None, next_id: 1, pending: [], calls: [],
     }
 }
 
@@ -266,6 +304,7 @@ pub fn Link.disconnect(mut l: Link) { if !l.is_busy() { forget(mut l) } }
 
 fn forget(mut l: Link) {
     l.who = .None
+    l.seal = .None
     l.chosen = ""
     l.on_chain = .None
     l.connecting = false
@@ -291,6 +330,7 @@ fn take_account(mut l: Link, accounts: std.json.Value) {
     let .Some(a) = first else { forget(mut l); return }
     if l.who == .Some(a) { return }
     l.who = .Some(a)
+    if l.seal is .Done { .. } { l.seal = .None }
     l.epoch += 1
     ask_chain(mut l)
 }
@@ -300,11 +340,11 @@ fn take_account(mut l: Link, accounts: std.json.Value) {
 /// The transaction the page is working on.
 pub fn Link.tx(l: Link) -> Tx { l.now.clone() }
 
-/// Whether a transaction is open.
-pub fn Link.is_busy(l: Link) -> bool { match l.now { .None | .Done { .. } => false, _ => true } }
+/// Whether the wallet has something open: a transaction, or a message to sign.
+pub fn Link.is_busy(l: Link) -> bool { if l.seal == .Waiting { return true }; match l.now { .None | .Done { .. } => false, _ => true } }
 
-/// Put a finished transaction away.
-pub fn Link.clear(mut l: Link) { if !l.is_busy() { l.now = .None; l.problem = .None; refresh(mut l) } }
+/// Put a finished transaction or signature away.
+pub fn Link.clear(mut l: Link) { if !l.is_busy() { l.now = .None; l.seal = .None; l.problem = .None; refresh(mut l) } }
 
 /// Why the last thing didn't work, until something new is tried.
 pub fn Link.failure(l: Link) -> Option<Failure> { l.problem.clone() }
@@ -367,6 +407,46 @@ fn give_up(mut l: Link, f: Failure) {
     l.write = .None
     l.problem = .Some(f.clone())
 }
+
+// Signatures.
+
+/// The signature the page is waiting for, or has. It goes away when the account changes.
+pub fn Link.signature(l: Link) -> Signature { l.seal.clone() }
+
+fn open_seal(mut l: Link, method: str, params: str, text: str) {
+    let .Some(by) = l.who else { return }
+    l.seal = .Waiting
+    l.problem = .None
+    let epoch = l.epoch
+    ask(mut l, "wallet", method, params, .Seal { epoch, by, text: text.clone() })
+}
+
+/// Ask the wallet to sign a message. It costs nothing and sends nothing. Follow it with `signature` and `failure`.
+pub fn Link.sign(mut l: Link, text: str) {
+    if l.is_busy() { return }
+    let .Some(who) = l.who else { l.problem = .Some(.NotConnected); return }
+    open_seal(mut l, "personal_sign", "[\"${hex(std.bytes.of_str(text))}\",\"${who.lower()}\"]", text)
+}
+
+/// Sign in with Ethereum. Send the signature's `text` and `bytes` to your server, which has to check them.
+pub fn Link.sign_in(mut l: Link, s: SignIn) {
+    if l.is_busy() { return }
+    let .Some(who) = l.who else { l.problem = .Some(.NotConnected); return }
+    let .Some(text) = sign_in_text(s, who, l.host, l.page, l.chain.id, l.clock) else { l.problem = .Some(.BadArguments); return }
+    l.sign(text)
+}
+
+/// Ask the wallet to sign typed data, such as a `permit`.
+pub fn Link.sign_typed(mut l: Link, t: Typed) {
+    if l.is_busy() { return }
+    let .Some(who) = l.who else { l.problem = .Some(.NotConnected); return }
+    if !is_ready(l) || t.domain.chain_id != l.chain.id { l.problem = .Some(.NotConnected); return }
+    let .Some(json) = t.json() else { l.problem = .Some(.BadArguments); return }
+    open_seal(mut l, "eth_signTypedData_v4", "[\"${who.lower()}\",${std.json.encode<str>(json)}]", json)
+}
+
+/// The time in seconds, by the visitor's clock. Zero until the page has started.
+pub fn Link.time(l: Link) -> u64 { l.clock }
 
 // Answers.
 
@@ -464,6 +544,15 @@ fn answer(mut l: Link, id: u64, ok: bool, v: std.json.Value) {
             let hash = std.text.ascii_lower_str(v.as_str() ?? "")
             if ok && hash.len() == 66 && unhex(hash) is .Some(_) { l.now = .Sent { hash, ticks: 0 } } else { give_up(mut l, explain(v)) }
         },
+        .Seal { epoch, by, text } => {
+            if l.seal != .Waiting { return }
+            l.seal = .None
+            let bytes = unhex(v.as_str() ?? "") ?? []
+            if !ok { l.problem = .Some(explain(v)); return }
+            if epoch != l.epoch { l.problem = .Some(.WalletChanged); return }
+            if bytes.is_empty() { l.problem = .Some(.Other); return }
+            l.seal = .Done { by, text, bytes }
+        },
         .Receipt => {
             let .Sent { hash, .. } = l.now.clone() else { return }
             if !ok || v.is_null() { return }
@@ -517,15 +606,16 @@ fn settle(mut l: Link) {
 
 /// Take in one message from the browser. Returns false if it was meant for the page itself.
 fn take(mut l: Link, msg: std.json.Value) -> bool {
+    let time = msg.get_view("now")
+    if time is .Some(t) { let n = t.as_i64() ?? 0; if n > 0 { l.clock = n.to_u64() } }
     match text_at(msg, "kind") {
-        "start" => {},
+        "start" => { l.host = text_at(msg, "host"); l.page = text_at(msg, "page") },
         "tick" => tick(mut l),
         "wallet" => {
             if l.solo { return true }
             let id = text_at(msg, "id")
             for w in l.offered { if w.id == id { return true } }
-            let icon = text_at(msg, "icon")
-            if !id.is_empty() { l.offered.push(Wallet { id, name: text_at(msg, "name"), icon: if icon.starts_with("data:image/") { icon } else { "" } }) }
+            if !id.is_empty() { l.offered.push(Wallet { id, name: text_at(msg, "name"), icon: safe_icon(text_at(msg, "icon")) }) }
         },
         "resume" => { let id = text_at(msg, "id"); join_wallet(mut l, id, true) },
         "accounts" => if l.chosen == text_at(msg, "id") {

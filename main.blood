@@ -45,6 +45,7 @@ fn build(d: Drop) needs { std.sys.Fs, std.sys.Process } fails { blood3.kit.Probl
         icon: "art/${d.art[0]}", preview: "art/${d.art[0]}",
         chain: d.chain.clone(),
         body: blood3.first_view(Mint.new(), d.chain),
+        allow: [d.gateway.clone()],
         css: css(d.name, inks),
         assets: move assets,
     })?

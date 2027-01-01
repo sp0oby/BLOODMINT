@@ -17,6 +17,7 @@ This is an NFT mint page written in Blood, forked from BloodMint. The person you
 | Fonts, text size, corners, gaps, which side the art is on, all CSS | `look.blood` |
 | What's on the page, its order, button text, messages | `view`, `button` and `help` in `page.blood` |
 | The contract's functions | Generated. Run `binder.main`, don't edit `nft/nft.blood` |
+| What people see after they mint | `.Done` in `view` in `page.blood`, and `.fresh` in `look.blood` |
 | The library | Leave `blood3/` alone |
 
 ## Rules that keep it working
@@ -45,4 +46,4 @@ blood test
 blood run -- serve     # then look at http://localhost:4173
 ```
 
-Look at it on a wide window and at phone width. Click a piece, press the arrow keys and Escape, connect the demo wallet, and mint. Restart `serve` to see a change.
+Look at it on a wide window and at phone width. Click a piece, press the arrow keys and Escape, connect the demo wallet, and mint one and then three. What you minted should replace the sheet. Restart `serve` to see a change.

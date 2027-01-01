@@ -1,0 +1,94 @@
+namespace blood3
+
+// What a token looks like, from the metadata its contract points at.
+
+@derive(Eq, Show)
+pub struct Trait { kind: str, value: str }
+
+/// One token's metadata.
+@derive(Eq, Show)
+pub struct Piece {
+    name: str,
+    /// A web address, a path on this site, or a checked `data:image/` address.
+    image: str,
+    traits: Vec<Trait>,
+}
+
+/// Where a browser can fetch `uri`. `ipfs://` goes through `gateway`, such as `https://ipfs.io`.
+pub fn web_address(uri: str, gateway: str) -> str {
+    let s = uri.trim().clone()
+    if !s.starts_with("ipfs://") { return s }
+    let path = s[7..s.len()].clone()
+    if path.starts_with("ipfs/") { path = path[5..path.len()].clone() }
+    let host = gateway.clone()
+    while host.ends_with("/") { host = host[0..host.len() - 1].clone() }
+    "$host/ipfs/$path"
+}
+
+/// The JSON inside `data:application/json...`, for tokens that live fully on chain.
+fn inline_json(uri: str) -> Option<str> {
+    if !uri.starts_with("data:application/json") { return .None }
+    let comma: u64 = 0
+    while comma < uri.len() && uri.byte(comma) != ',' { comma += 1 }
+    if comma == uri.len() { return .None }
+    let head = uri[0..comma].clone()
+    let body = uri[comma + 1..uri.len()].clone()
+    if head.ends_with(";base64") {
+        let raw: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(body), .Standard)
+        let .Some(bytes) = raw else { return .None }
+        let text: Option<str> = try std.text.from_utf8(bytes)
+        return text
+    }
+    let out = ""
+    let ok = try { std.url.decode_segment(body, mut out)?; true } catch { std.Malformed => false }
+    // Plenty of contracts skip the encoding.
+    if ok { .Some(out) } else { .Some(body) }
+}
+
+fn words_of(v: std.json.Value) -> str {
+    if v.as_str() is .Some(s) { return s.clone() }
+    if v.as_i64() is .Some(n) { return "$n" }
+    if v.as_bool() is .Some(b) { return if b { "Yes" } else { "No" } }
+    if v.as_f64() is .Some(x) { return "$x" }
+    ""
+}
+
+/// Read ERC-721 metadata. `None` if it isn't JSON, or has no usable picture.
+pub fn read_piece(json: str, gateway: str) -> Option<Piece> {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(json)
+    let .Some(v) = parsed else { return .None }
+    let found = text_at(v, "image")
+    if found.is_empty() { found = text_at(v, "image_url") }
+    let image = if std.text.ascii_lower_str(found[0..std.num.min(found.len(), 5)].clone()) == "data:" { safe_icon(found, 4_000_000) } else { web_address(found, gateway) }
+    if image.is_empty() { return .None }
+    let traits: Vec<Trait> = []
+    let list = v.get_view("attributes")
+    if list is .Some(all) {
+        for i in 0..std.num.min(all.len(), 40) {
+            let one = all.at_view(i)
+            if one is .Some(t) {
+                let value = t.get_view("value")
+                let words = if value is .Some(x) { words_of(x) } else { "" }
+                if !words.is_empty() { traits.push(Trait { kind: text_at(t, "trait_type"), value: words }) }
+            }
+        }
+    }
+    .Some(Piece { name: text_at(v, "name"), image, traits })
+}
+
+/// The token behind a `tokenURI`, once it has loaded. The site's `allow` list must name the gateway.
+pub fn Link.piece(mut l: Link, uri: str, gateway: str) -> Option<Piece> {
+    if uri.trim().is_empty() { return .None }
+    if inline_json(uri) is .Some(json) { return read_piece(json, gateway) }
+    let .Some(json) = l.file(web_address(uri, gateway)) else { return .None }
+    read_piece(json, gateway)
+}
+
+/// The picture, as an `img`.
+pub fn Piece.picture(p: Piece) -> html.Html {
+    if p.image.starts_with("data:") { return inert_image(p.image, p.name) }
+    html"<img src='${p.image}' alt='${p.name}' decoding='async'>"
+}
+
+/// An answer to `tokenURI`, for `Page.pretend`.
+pub fn answer_text(s: str) -> str { answer_values([.Text], [of_text(s)]) }

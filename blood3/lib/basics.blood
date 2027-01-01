@@ -128,3 +128,8 @@ pub fn parse_units(s: str, decimals: u64) -> Option<uint.U256> {
 }
 
 pub fn parse_ether(s: str) -> Option<uint.U256> { parse_units(s, 18) }
+
+/// So an address can go straight into a page: `html"<p>$who</p>"`.
+impl html.Render for Address {
+    fn render_into(a: Address, mut b: html.Interpolator) { b.text(a.text()) }
+}

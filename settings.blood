@@ -14,6 +14,7 @@ pub struct Drop {
     art: Vec<str>,
     color: str,
     chain: blood3.Chain,
+    gateway: str,
     links: Vec<Link>,
 }
 
@@ -45,6 +46,7 @@ pub fn Drop.problem(d: Drop) -> Option<str> {
     for a in [d.url.clone(), d.chain.explorer.clone()] {
         if !a.is_empty() && (!blood3.kit.is_web_address(a) || a.ends_with("/")) { return .Some("\"$a\" must be a full https:// address with no / at the end") }
     }
+    if !blood3.kit.is_web_address(d.gateway) { return .Some("gateway \"${d.gateway}\" must be a full https:// address") }
     for l in d.links { if l.to != "contract" && !blood3.kit.is_web_address(l.to) { return .Some("the link \"${l.to}\" must be a full https:// address") } }
     .None
 }

@@ -14,6 +14,13 @@ pub fn Demo.new() -> Demo { Demo { supply: 137, minted: 0, sent: 0 } }
 fn Demo.answer(mut d: Demo, call: blood3.Call, quantity: u64, link: blood3.Link) -> Option<str> {
     let nft = drop().nft()
     let visitor = blood3.Address.parse(VISITOR) ?? blood3.ZERO_ADDRESS
+    if call.method.starts_with("demo/") {
+        // Metadata for the pretend tokens, with the art from the sheet.
+        let n: Option<u64> = try std.num.parse_u64(call.method[5..call.method.len()])
+        let art = drop().art
+        let file = art[(n ?? 0) % art.len()].clone()
+        return .Some(std.json.encode<str>("{\"name\":\"${drop().name} #${n ?? 0}\",\"image\":\"art/$file\"}"))
+    }
     match call.method {
         "eth_requestAccounts" | "eth_accounts" => return .Some(blood3.answer_account(visitor)),
         "eth_chainId" => return .Some("\"${blood3.quantity(uint.U256.from_u64(drop().chain.id))}\""),
@@ -34,6 +41,9 @@ fn Demo.answer(mut d: Demo, call: blood3.Call, quantity: u64, link: blood3.Link)
         },
         "eth_call" => {},
         _ => return .None,
+    }
+    for id in 138..d.supply + 1 {
+        if call.asks(nft.token_uri(uint.U256.from_u64(id))) { return .Some(blood3.answer_text("demo/$id")) }
     }
     let n: u64 = if call.asks(nft.phase()) { 2 }
         else if call.asks(nft.price()) { 10_000_000_000_000_000 }

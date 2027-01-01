@@ -56,8 +56,11 @@ test "a whole mint, with no browser" {
     assert s.html().contains("Checking")
     for _ in 0..3u64 { s.wait() }
     assert s.html().contains("<li>#138</li><li>#139</li><li>#140</li><li>#141</li>")
+    for _ in 0..3u64 { s.wait() }
+    assert s.html().contains("class='sheet fresh across-2'") && !s.html().contains("Fetching")
     s.press("press")
     s.wait()
+    assert s.html().contains("class='sheet'")
     assert s.html().contains("141 of 333")
     for _ in 0..3u64 { s.press("more") }
     assert s.html().contains("Mint 1")

@@ -1,0 +1,260 @@
+namespace blood3
+
+// Messages people sign with their wallet. Signing is free and sends nothing.
+
+/// The signature the page is waiting for, or has.
+@derive(Eq, Show)
+pub enum Signature {
+    None,
+    /// Waiting for the person to confirm.
+    Waiting,
+    /// `text` is what they signed: the message, or the typed data as JSON.
+    Done { by: Address, text: str, bytes: Vec<u8> },
+}
+
+/// The hash a wallet signs for a plain message (EIP-191). A server needs it to check who signed.
+pub fn message_digest(text: str) -> Vec<u8> {
+    std.crypto.keccak256(std.bytes.of_str("\u{19}Ethereum Signed Message:\n${text.len()}$text")).to_vec()
+}
+
+/// A signature in the three parts contracts ask for.
+@derive(Eq, Show)
+pub struct Parts { v: u64, r: Vec<u8>, s: Vec<u8> }
+
+/// `None` if it isn't an ordinary 65-byte signature. Smart contract wallets make longer ones.
+pub fn split_signature(bytes: [u8]) -> Option<Parts> {
+    if bytes.len() != 65 { return .None }
+    let v = bytes[64].to_u64()
+    if v < 27 { v += 27 }
+    if v != 27 && v != 28 { return .None }
+    .Some(Parts { v, r: bytes[0..32].to_vec(), s: bytes[32..64].to_vec() })
+}
+
+// Sign in with Ethereum (EIP-4361).
+
+/// Who is signing in, and where.
+@derive(Eq, Show)
+pub struct SignIn {
+    /// From your server, different every time, so an old signature can't be used again.
+    nonce: str,
+    /// One line in your own words, or empty.
+    statement: str = "",
+    /// Seconds until it stops being valid. Zero leaves that to your server.
+    lasts: u64 = 0,
+}
+
+/// `2027-01-01T18:05:09Z`
+pub fn utc(seconds: u64) -> str {
+    let d = std.time.civil_from_days((std.num.min(seconds, 253402300799) / 86400).to_i64())
+    let rest = seconds % 86400
+    "${d.year}-${two(d.month.to_u64())}-${two(d.day.to_u64())}T${two(rest / 3600)}:${two(rest / 60 % 60)}:${two(rest % 60)}Z"
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// The sign-in message, exactly as EIP-4361 lays it out. `None` if the nonce or statement isn't allowed.
+pub fn sign_in_text(s: SignIn, who: Address, site: str, uri: str, chain_id: u64, now: u64) -> Option<str> {
+    if s.nonce.len() < 8 || site.is_empty() || now == 0 { return .None }
+    for i in 0..s.nonce.len() { if !is_word(s.nonce.byte(i)) || s.nonce.byte(i) == '_' { return .None } }
+    for i in 0..s.statement.len() { if s.statement.byte(i) < 32 { return .None } }
+    let words = if s.statement.is_empty() { "" } else { "${s.statement}\n" }
+    let ends = if s.lasts == 0 { "" } else { "\nExpiration Time: ${utc(now + s.lasts)}" }
+    .Some("$site wants you to sign in with your Ethereum account:\n$who\n\n$words\nURI: $uri\nVersion: 1\nChain ID: $chain_id\nNonce: ${s.nonce}\nIssued At: ${utc(now)}$ends")
+}
+
+// Typed data (EIP-712).
+
+/// The contract the signature is for. It can't be used anywhere else.
+@derive(Eq, Show)
+pub struct Domain { name: str, version: str, chain_id: u64, contract: Address }
+
+/// `kind` is a Solidity type such as `uint256`, or the name of another shape, with `[]` for a list.
+@derive(Eq, Show)
+pub struct Field { name: str, kind: str }
+
+pub fn field(name: str, kind: str) -> Field { Field { name: name.clone(), kind: kind.clone() } }
+
+@derive(Eq, Show)
+pub struct Shape { name: str, fields: Vec<Field> }
+
+/// Something a wallet can show as a form instead of a wall of hex.
+@derive(Eq, Show)
+pub struct Typed {
+    domain: Domain,
+    /// The first shape is the message. The rest are the ones it uses.
+    shapes: Vec<Shape>,
+    /// The message's fields, in order.
+    message: Vec<Value>,
+}
+
+/// Let `spender` move `amount` of a token without a transaction (EIP-2612). `version` is usually "1", and
+/// `nonce` comes from the token's `nonces(owner)`. Pass the signature to the token's `permit`.
+pub fn permit(token: Address, name: str, version: str, chain_id: u64, owner: Address, spender: Address, amount: uint.U256, nonce: uint.U256, deadline: u64) -> Typed {
+    Typed {
+        domain: Domain { name: name.clone(), version: version.clone(), chain_id, contract: token },
+        shapes: [Shape { name: "Permit", fields: [field("owner", "address"), field("spender", "address"), field("value", "uint256"), field("nonce", "uint256"), field("deadline", "uint256")] }],
+        message: [.Address { v: owner }, .Address { v: spender }, .Number { v: amount }, .Number { v: nonce }, of_u64(deadline)],
+    }
+}
+
+const DOMAIN_TYPE: str = "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
+
+/// The element type of `Order[]` or `uint8[3]`.
+fn element(kind: str) -> Option<str> {
+    if !kind.ends_with("]") { return .None }
+    let at = kind.len() - 1
+    while at > 0 && kind.byte(at) != '[' { at -= 1 }
+    .Some(kind[0..at].clone())
+}
+
+fn shape_named(t: Typed, name: str) -> Option<Shape> {
+    for s in t.shapes { if s.name == name { return .Some(s.clone()) } }
+    .None
+}
+
+fn plain_kind(kind: str) -> Kind fails { BadData } { kind_of(kind, []) catch { CannotBind { .. } => fail BadData {} } }
+
+fn collect(t: Typed, name: str, mut seen: Vec<str>) {
+    for s in seen { if s == name { return } }
+    let .Some(shape) = shape_named(t, name) else { return }
+    seen.push(name.clone())
+    for f in shape.fields {
+        let inner = f.kind.clone()
+        while element(inner) is .Some(e) { inner = e.clone() }
+        collect(t, inner, mut seen)
+    }
+}
+
+/// `Mail(Person from,Person to)Person(string name)`
+fn type_text(t: Typed, name: str) -> str {
+    let all: Vec<str> = []
+    collect(t, name, mut all)
+    let rest: Vec<str> = []
+    for a in all { if a != name { rest.push(a.clone()) } }
+    rest.sort()
+    let out = ""
+    out.push(one_type(t, name))
+    for n in rest { out.push(one_type(t, n)) }
+    out
+}
+
+fn one_type(t: Typed, name: str) -> str {
+    let parts: Vec<str> = []
+    if shape_named(t, name) is .Some(s) { for f in s.fields { parts.push("${f.kind} ${f.name}") } }
+    "$name(${std.text.join(parts, ",")})"
+}
+
+fn hash(bytes: [u8]) -> Vec<u8> { std.crypto.keccak256(bytes).to_vec() }
+
+fn hash_shape(t: Typed, shape: Shape, values: Vec<Value>, depth: u64) -> Vec<u8> fails { BadData } {
+    if values.len() != shape.fields.len() || depth > 32 { fail BadData {} }
+    let out = hash(std.bytes.of_str(type_text(t, shape.name)))
+    for i in 0..values.len() { out.push_bytes(hash_value(t, shape.fields[i].kind, values[i], depth + 1)?) }
+    hash(out)
+}
+
+/// The 32 bytes that stand for one value.
+fn hash_value(t: Typed, kind: str, v: Value, depth: u64) -> Vec<u8> fails { BadData } {
+    if element(kind) is .Some(inner) {
+        let items = list_of(kind, v)?
+        let out: Vec<u8> = []
+        for x in items { out.push_bytes(hash_value(t, inner, x, depth)?) }
+        return hash(out)
+    }
+    if shape_named(t, kind) is .Some(s) { return hash_shape(t, s, as_many(v)?, depth)? }
+    let k = plain_kind(kind)?
+    if k == .Bytes || k == .Text { return hash(as_bytes(v)?) }
+    encode([k], [v.clone()])?
+}
+
+/// The items of a list, which must be as long as a fixed-size type says.
+fn list_of(kind: str, v: Value) -> Vec<Value> fails { BadData } {
+    let items = as_many(v)?
+    let inner = element(kind) ?? ""
+    let size = kind[inner.len() + 1..kind.len() - 1].clone()
+    if !size.is_empty() && size != "${items.len()}" { fail BadData {} }
+    items
+}
+
+fn digest_of(t: Typed) -> Vec<u8> fails { BadData } {
+    if t.shapes.is_empty() { fail BadData {} }
+    let domain = hash(std.bytes.of_str(DOMAIN_TYPE))
+    domain.push_bytes(hash(std.bytes.of_str(t.domain.name)))
+    domain.push_bytes(hash(std.bytes.of_str(t.domain.version)))
+    domain.push_bytes(encode([.Uint { bits: 256 }, .Address], [of_u64(t.domain.chain_id), .Address { v: t.domain.contract }])?)
+    let out: Vec<u8> = [0x19, 0x01]
+    out.push_bytes(hash(domain))
+    out.push_bytes(hash_shape(t, t.shapes[0], t.message, 0)?)
+    hash(out)
+}
+
+/// The hash a wallet signs for typed data. `None` if a value doesn't fit its type.
+pub fn Typed.digest(t: Typed) -> Option<Vec<u8>> {
+    let out: Option<Vec<u8>> = try digest_of(t)
+    out
+}
+
+fn put_fields(mut w: std.json.Writer, fields: Vec<Field>) {
+    w.begin_array()
+    for f in fields {
+        w.begin_object()
+        w.key("name"); w.str(f.name)
+        w.key("type"); w.str(f.kind)
+        w.end_object()
+    }
+    w.end_array()
+}
+
+/// The value as the JSON wallets read. The digest has already proved that it fits.
+fn put_value(mut w: std.json.Writer, t: Typed, kind: str, v: Value) fails { BadData } {
+    if element(kind) is .Some(inner) {
+        w.begin_array()
+        for x in as_many(v)? { put_value(mut w, t, inner, x)? }
+        w.end_array()
+        return
+    }
+    if shape_named(t, kind) is .Some(s) {
+        let all = as_many(v)?
+        w.begin_object()
+        for i in 0..all.len() {
+            w.key(s.fields[i].name)
+            put_value(mut w, t, s.fields[i].kind, all[i])?
+        }
+        w.end_object()
+        return
+    }
+    match plain_kind(kind)? {
+        .Uint { .. } => w.str("${as_u256(v)?}"),
+        .Int { .. } => w.str("${as_signed(v)?}"),
+        .Address => w.str(as_address(v)?.text()),
+        .Bool => w.bool(as_bool(v)?),
+        .Text => w.str(as_text(v)?),
+        _ => w.str(hex(as_bytes(v)?)),
+    }
+}
+
+/// The JSON `eth_signTypedData_v4` takes. `None` if a value doesn't fit its type.
+pub fn Typed.json(t: Typed) -> Option<str> {
+    if t.digest() is .None { return .None }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("types")
+    w.begin_object()
+    w.key("EIP712Domain")
+    put_fields(mut w, [field("name", "string"), field("version", "string"), field("chainId", "uint256"), field("verifyingContract", "address")])
+    for s in t.shapes { w.key(s.name); put_fields(mut w, s.fields) }
+    w.end_object()
+    w.key("primaryType"); w.str(t.shapes[0].name)
+    w.key("domain")
+    w.begin_object()
+    w.key("name"); w.str(t.domain.name)
+    w.key("version"); w.str(t.domain.version)
+    w.key("chainId"); w.u64(t.domain.chain_id)
+    w.key("verifyingContract"); w.str(t.domain.contract.text())
+    w.end_object()
+    w.key("message")
+    let ok = try { put_value(mut w, t, t.shapes[0].name, .Many { v: t.message.clone() })?; true } catch { BadData { .. } => false }
+    if !ok { return .None }
+    w.end_object()
+    .Some(std.json.Writer.finish(move w))
+}

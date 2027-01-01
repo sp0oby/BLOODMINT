@@ -198,20 +198,38 @@ impl blood3.Page for Mint {
         let wallets = html.Html.empty()
         if s == .Choosing {
             let rows = html.each(link.wallets(), { w =>
-                let icon = if w.icon.is_empty() { html.Html.empty() } else { html"<img src='${w.icon}' alt=''>" }
+                // A wallet without a logo gets its first letter, so the names still line up.
+                let first = ""
+                for c in w.name.chars() { first.push_char(c); break }
+                let icon = w.logo() ?? html"<span aria-hidden='true'>$first</span>"
                 html"<li><button type='button' data-on='choose' data-value='${w.id}'>$icon${w.name}</button></li>"
             })
             wallets = html"<ul class='wallets'>$rows</ul>"
         }
 
         let result = html.Html.empty()
+        let fresh: Vec<blood3.Piece> = []
         let hash = ""
         match link.tx() {
             .Sent { hash: h, .. } => hash = h.clone(),
             .Done { hash: h, logs } => {
                 hash = h.clone()
-                let ids = html.each(own_mints(link, logs), { id => html"<li>#${"$id"}</li>" })
-                result = html"<p>You minted</p><ol class='ids'>$ids</ol>"
+                let mine = own_mints(link, logs)
+                let secret = false
+                for id in mine {
+                    let .Some(uri) = link.get(d.nft().token_uri(id)) else { continue }
+                    if uri.is_empty() { secret = true }
+                    if link.piece(uri, d.gateway) is .Some(piece) { fresh.push(piece.clone()) }
+                }
+                let ids = html.each(mine, { id => html"<li>#${"$id"}</li>" })
+                let more = html.Html.empty()
+                if secret { more = html"<p>The art is still under wraps. It shows once it's revealed.</p>" }
+                else if fresh.len() < mine.len() { more = html"<p>Fetching the art. A new upload can take a minute.</p>" }
+                else if fresh.len() == 1 {
+                    let rows = html.each(fresh[0].traits, { t => html"<div><dt>${t.kind}</dt><dd>${t.value}</dd></div>" })
+                    more = html"<dl>$rows</dl>"
+                }
+                result = html"<p>You minted</p><ol class='ids'>$ids</ol>$more"
             },
             _ => {},
         }
@@ -231,9 +249,18 @@ impl blood3.Page for Mint {
         let note = trouble(link)
         if note.is_empty() { note = help(s, link) }
 
+        // What someone just minted takes over the sheet.
+        let art = html"<div class='sheet'>$sheet</div>"
+        if !fresh.is_empty() {
+            let across: u64 = 1
+            while across * across < fresh.len() { across += 1 }
+            let pictures = html.each(fresh, { piece => html"<figure>${piece.picture()}</figure>" })
+            art = html"<div class='sheet fresh across-$across'>$pictures</div>"
+        }
+
         html"""
 <main data-piece="${p.piece}" data-status="${"$s".replace("Status.", "")}">
-<div class="sheet">$sheet</div>
+$art
 <div class="panel"><div class="words">
 <header><h1>${d.name}</h1><p>${d.description}</p>$demo</header>
 <section>

@@ -37,7 +37,7 @@ async function load() {
   };
   const session = x.blood3_open();
   return (message) => {
-    const size = room(new TextEncoder().encode(JSON.stringify(message)), (at, n) => x.blood3_step(session, at, n)) >>> 0;
+    const size = room(new TextEncoder().encode(JSON.stringify({ ...message, now: Math.floor(Date.now() / 1000) })), (at, n) => x.blood3_step(session, at, n)) >>> 0;
     if (!size) throw new Error("the page refused a message");
     return room(new Uint8Array(size), (at, n) => {
       x.blood3_read(session, at, n);
@@ -74,7 +74,7 @@ async function askChain(calls) {
 async function askOne({ id, via, wallet, method, params }) {
   try {
     if (via === "wallet") return { id, result: (await wallets.get(wallet).request({ method, params })) ?? null };
-    const file = await fetch(method);
+    const file = await fetch(method, { signal: AbortSignal.timeout(20000) });
     if (!file.ok) throw new Error(`${method} is missing`);
     return { id, result: await file.text() };
   } catch (e) { return { id, error: failure(e) } }
@@ -103,7 +103,7 @@ addEventListener("keydown", (e) => {
 
 load().then((ready) => {
   step = ready;
-  tell({ kind: "start" });
+  tell({ kind: "start", host: location.host, page: location.origin + location.pathname });
   addEventListener("eip6963:announceProvider", ({ detail }) => {
     const { rdns, name, icon } = detail?.info ?? {};
     if (detail?.provider) found(String(rdns ?? ""), String(name ?? "Wallet"), String(icon ?? ""), detail.provider);

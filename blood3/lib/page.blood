@@ -119,7 +119,7 @@ pub struct Stage<P> {
 
 pub fn stage<P: Page + std.Storable>(move page: P, chain: Chain) -> Stage<P> {
     let s = Stage<P> { session: Session<P> { page: move page, link: Link.new(chain), held: [], reply: [] }, html: "" }
-    play(mut s, "{\"kind\":\"start\"}")
+    play(mut s, "{\"kind\":\"start\",\"now\":1798826400,\"host\":\"example.com\",\"page\":\"https://example.com/\"}")
     s
 }
 

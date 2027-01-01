@@ -24,6 +24,10 @@ pub fn drop() -> Drop {
         // Testing:    blood3.sepolia("https://ethereum-sepolia-rpc.publicnode.com"),
         // Any other:  blood3.Chain { id: 8453, name: "Base", rpc: "https://mainnet.base.org", explorer: "https://basescan.org", symbol: "ETH" },
 
+        // After a mint, the page shows people what they got. It reads the token's metadata through this IPFS
+        // gateway. For metadata on your own server, write that server's address instead.
+        gateway: "https://ipfs.io",
+
         // "contract" points at your contract on the explorer.
         links: [
             Link { label: "Contract", to: "contract" },
