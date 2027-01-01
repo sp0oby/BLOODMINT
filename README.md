@@ -1,0 +1,214 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+  <img alt="" src="docs/logo.svg" width="130">
+</picture>
+
+<img alt="BloodMint" src="docs/bloodmint.svg" width="440">
+
+**An NFT mint page you fork and make yours, written in [Blood](https://github.com/anomalyco/blood).**
+
+[Quick start](#quick-start) · [Make it yours](#make-it-yours) · [Go live](#go-live) · [How it works](#how-it-works) · [Limits](#limits) · [Credits](#credits)
+
+</div>
+
+> [!WARNING]
+> **BloodMint is early (`0.2.0`) and will change, with no backward compatibility before `1.0`.**
+> It targets Blood `0.0.30`, which is pre-alpha. Neither the page nor the sample contract is audited. Try your whole mint on a testnet first.
+
+Fork it, edit one file, and get a static mint page you can host anywhere. The page, its style and its settings are all Blood: no HTML, CSS or JavaScript files, and no npm.
+
+![The test art as an uncut sheet, next to the mint panel](docs/page.png)
+
+## What's inside
+
+- **The whole page in Blood.** What it shows, what its buttons do and how it looks. It compiles to a 280 KB WebAssembly file (about 115 KB compressed).
+- **Allowlist and public phases.** The page follows the contract, so it opens by itself when you change the phase.
+- **A rehearsal before every mint.** The page runs the mint against the chain first. If it would fail, the wallet never opens and the page says why.
+- **Any browser wallet.** It finds installed wallets through EIP-6963, and switches or adds the network when needed.
+- **A locked-down page.** Its security policy lets it contact your RPC and nothing else.
+- **No keys.** The wallet does all the signing.
+- **The art is the design.** Your pieces sit edge to edge like an uncut sheet of prints. Click one and it fills the sheet, and the panel turns its strongest color. Swap the images and the whole page changes.
+- **Any EVM chain.** Ethereum is the default. Another chain is one line.
+
+## Quick start
+
+1. Install Blood `0.0.30`, plus Clang and `wasm-ld` (part of LLVM's `lld`):
+
+   ```sh
+   curl -fsSL https://blood-lang.org/install.sh | sh
+   export PATH="$HOME/.blood/bin:$PATH"
+   ```
+
+2. Fork this repo, clone your fork, and start it:
+
+   ```sh
+   git clone https://github.com/YOUR_NAME/BLOODMINT
+   cd BLOODMINT
+   blood run -- serve
+   ```
+
+3. Open `http://localhost:4173`. It starts as a demo with a pretend chain and wallet, so you can click through a whole mint.
+
+| Command | |
+| --- | --- |
+| `blood run -- serve` | Build it and serve it on your computer |
+| `blood run -- build` | Write the finished site to `dist/` |
+| `blood run -- check` | Look over your settings and show the allowlist root |
+| `blood test` | Run the tests |
+
+## Make it yours
+
+### With an agent
+
+Put your images in `art/`, open your fork in your coding agent, and paste this. Fill in the brackets first:
+
+```text
+Read AGENTS.md, then make this mint page look like my collection. My images are in art/.
+
+Name: [name]
+What it is: [one or two sentences]
+Links: [X, Discord, website]
+Chain: [Ethereum, Base, ...]
+The feel I want: [a few words, or a site or poster you like]
+
+Leave contract as "demo". Show me the page on a wide window and at phone width before you call it done.
+```
+
+[`AGENTS.md`](AGENTS.md) tells the agent where things are, what not to break and how to check its work. Then ask for changes the way you'd ask a person:
+
+```text
+Put the art on the left and make the buttons round.
+Use the font in ~/Downloads/MyFont.woff2 for the name.
+Show one big piece instead of the sheet.
+Add a line under the price that says the art is fully on chain.
+Make the panel plain white and let only the art have color.
+```
+
+### By hand
+
+**1. Your drop.** Everything is in [`drop.blood`](drop.blood):
+
+```blood
+name: "My Collection",
+description: "One sentence about it.",
+art: ["cover.png", "blue.png", "gold.png"],   // files in art/
+color: "art",                                 // or "paper", or a color like "#ffffff"
+```
+
+**2. Your look.** The quick changes are at the top of [`look.blood`](look.blood):
+
+| | |
+| --- | --- |
+| `NAME_FONT`, `TEXT_FONT`, `TEXT_SIZE` | The type |
+| `CORNERS` | `"0"` is square, `"99px"` makes pills |
+| `EDGE`, `GAP` | Space around the words, and between pieces |
+| `SHEET_SIDE` | `"left"` or `"right"` |
+| `COLUMNS` | Pieces per row, or `0` for the squarest sheet |
+
+The rest of that file is ordinary CSS. `--panel` and `--ink` hold the current piece's color and the black or white that reads best on it.
+
+**3. Your font.** Put a `.woff2` file in `fonts/`, add a line for it in `fonts()`, and use its name:
+
+```blood
+const NAME_FONT: str = "\"My Font\", sans-serif"
+
+Font { family: "My Font", file: "my-font.woff2" },
+```
+
+Check that its license lets you put it on a website.
+
+**4. Your words and layout.** In [`page.blood`](page.blood), `view` is the page, `button` is what the button says, and `help` is the line above it. Move or rewrite anything, but keep the `data-on` and `data-key` attributes.
+
+Stop the server and run `blood run -- serve` again to see a change. For a different kind of page, such as a single image, set `art` to one file. The sheet takes care of itself.
+
+![One piece opened, with the panel in its color](docs/open.png)
+
+If you need art first, [BloodLips](https://github.com/sp0oby/BLOODLIPS) generates layered collections in Blood.
+
+## Go live
+
+### 1. Deploy a contract
+
+`contracts/` has a small ERC-721 built on OpenZeppelin, with an allowlist phase, a public phase and a limit per wallet. Edit the values in `contracts/script/Deploy.s.sol`, then, with [Foundry](https://getfoundry.sh):
+
+```sh
+cd contracts
+forge install OpenZeppelin/openzeppelin-contracts@v5.6.1 foundry-rs/forge-std --no-git
+forge test
+cast wallet import deployer --interactive
+forge script script/Deploy.s.sol --rpc-url YOUR_RPC --account deployer --broadcast
+```
+
+Use a testnet first. To use a contract of your own, see [Bring your own contract](#bring-your-own-contract).
+
+### 2. Point the page at it
+
+In `drop.blood`, set `contract` to the address and `chain` to your network:
+
+```blood
+contract: "0x...",
+chain: blood3.Chain { id: 8453, name: "Base", rpc: "https://your-rpc.example", explorer: "https://basescan.org", symbol: "ETH" },
+```
+
+Use your own RPC for a real mint, because the public ones are rate limited. Its address is visible to visitors, so restrict the key to your domain. The sample contract needs a chain with Ethereum's Cancun upgrade.
+
+### 3. Set the allowlist
+
+Put one address per line in `allowlist.txt` and run `blood run -- check`. Store the root it prints with `setMerkleRoot`. The list is published with the page, so visitors can read it.
+
+### 4. Upload
+
+Run `blood run -- build` and upload `dist/` to any static host. If your host lets you set headers, add `Content-Security-Policy: frame-ancestors 'none'` so other sites can't embed the page.
+
+### 5. Open the mint
+
+Call `setPhase(1)` for the allowlist, `setPhase(2)` for the public and `setPhase(0)` to close.
+
+### Bring your own contract
+
+Make typed functions from your contract's ABI:
+
+```sh
+blood run binder.main -- path/to/YourContract.json bloodmint.nft nft/nft.blood
+```
+
+Then run `blood check`. If a name differs from the sample contract, it points at each call to change: most are in `sale` near the top of `page.blood`, and a few in `demo.blood`.
+
+## How it works
+
+| | |
+| --- | --- |
+| `drop.blood` | Your settings |
+| `page.blood` | The page: what it shows and what the buttons do |
+| `look.blood` | The style |
+| `AGENTS.md` | What a coding agent needs to know |
+| `demo.blood` | The pretend chain and wallet, also used by the tests |
+| `nft/nft.blood` | The contract as typed Blood functions, made from its ABI |
+| `main.blood`, `settings.blood`, `color.blood` | The commands, the checks, and the colors picked from the art |
+| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.1.0`, the library that talks to wallets and the chain |
+
+Browsers only let JavaScript talk to wallets, so the finished site has one script of about 120 lines. It comes from Blood3, carries messages and makes no decisions.
+
+`blood3/` is in the repo so a fork works right away. To fetch it from GitHub instead, delete the folder and `workspace.blood`, and copy the `deps` and `grants` from Blood3's README into `package.blood`. The ABI command stays in Blood3, so run it from a clone of that repo.
+
+## Limits
+
+- **No WalletConnect.** On a phone, people open the page in their wallet app's own browser.
+- **The page trusts your RPC** for what it shows. The wallet still shows the real transaction before signing.
+- **Minting costs gas.** On Ethereum the sample contract used about 118,000 gas for a first mint of one and 151,000 for three.
+- **The allowlist is a list of addresses** with one shared limit, not an amount per address.
+
+## Credits
+
+- **[Blood](https://github.com/anomalyco/blood)** by Anomaly (MIT). BloodMint depends on its `html`, `http`, `image` and `uint` packages.
+- **[Blood3](https://github.com/sp0oby/BLOOD3)** (MIT), included in `blood3/`.
+- **[OpenZeppelin Contracts](https://github.com/OpenZeppelin/openzeppelin-contracts)** (MIT). The sample contract is built on them.
+- **[Special Gothic](https://github.com/AlistairMcCready/Special-Gothic)** is the typeface, under the [SIL Open Font License](fonts/LICENSE.txt). The wordmark is drawn from [DM Sans](https://github.com/googlefonts/dm-fonts), under the same license.
+
+No code is copied from other Blood projects.
+
+## License
+
+[MIT](LICENSE), including the placeholder art. Not affiliated with Anomaly.

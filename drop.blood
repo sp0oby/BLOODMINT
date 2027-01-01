@@ -1,0 +1,32 @@
+namespace bloodmint
+
+/// Everything about your drop. Edit this first, then run `blood run -- serve`.
+pub fn drop() -> Drop {
+    Drop {
+        name: "Test Print",
+        description: "A placeholder drop. Swap in your own art, words and contract.",
+        // Where the page will live, such as "https://mint.example.com". Link previews need it.
+        url: "",
+
+        // Your contract's address, or "demo" for a pretend chain and wallet while you work on the page.
+        contract: "demo",
+        max_per_tx: 10,
+
+        // Images in art/, laid out as a sheet. Square PNG, JPEG or WebP files look best.
+        art: ["1.png", "2.png", "3.png", "4.png", "5.png", "6.png", "7.png", "8.png", "9.png"],
+
+        // The panel's color. "art" takes the strongest color from the piece you pick, "paper" takes the one
+        // around its edge. Or write one color, such as "#ffffff". The words turn black or white to match.
+        color: "art",
+
+        // This RPC is public and rate limited: use your own for a real mint.
+        chain: blood3.ethereum("https://ethereum-rpc.publicnode.com"),
+        // Testing:    blood3.sepolia("https://ethereum-sepolia-rpc.publicnode.com"),
+        // Any other:  blood3.Chain { id: 8453, name: "Base", rpc: "https://mainnet.base.org", explorer: "https://basescan.org", symbol: "ETH" },
+
+        // "contract" points at your contract on the explorer.
+        links: [
+            Link { label: "Contract", to: "contract" },
+        ],
+    }
+}

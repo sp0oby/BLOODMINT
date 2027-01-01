@@ -1,0 +1,147 @@
+namespace blood3
+
+/// Something a visitor did.
+@derive(Eq, Show)
+pub struct Event {
+    /// What the element's `data-on`, `data-input` or `data-key` says.
+    name: str,
+    /// Its `data-value`, or what was typed.
+    value: str,
+}
+
+/// A page: what to show, and what to do when someone presses something.
+pub trait Page {
+    /// The whole body, drawn again after every change. Only the parts that differ are touched.
+    /// It can keep notes in `p`, such as a file it has already read through.
+    fn view(mut p: Self, mut link: Link) -> html.Html
+
+    /// A visitor did something.
+    fn on(mut p: Self, mut link: Link, event: Event)
+
+    /// Answer a request without a chain or a wallet, as JSON. For demos and tests: return `None` and
+    /// the request goes out for real.
+    fn pretend(mut p: Self, _link: Link, _call: Call) -> Option<str> { .None }
+}
+
+/// A running page.
+pub struct Session<P> {
+    page: P,
+    link: Link,
+    /// Pretend answers, held back one beat so a demo feels like a chain.
+    held: Vec<str>,
+    reply: Vec<u8>,
+}
+
+/// Start a page. Return this from your `blood3_open` export.
+pub fn open<P: Page + std.Storable>(move page: P, chain: Chain) -> u64 {
+    std.hot.box_new(Session<P> { page: move page, link: Link.new(chain), held: [], reply: [] })
+}
+
+/// The page before anything is known, for the HTML file itself.
+pub fn first_view<P: Page + std.Storable>(move page: P, chain: Chain) -> html.Html {
+    let link = Link.new(chain)
+    page.view(mut link)
+}
+
+/// Handle one message. Returns how long the answer is.
+pub fn step<P: Page + std.Storable>(session: u64, message: [u8]) -> u32 {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse_bytes(message)
+    let .Some(msg) = parsed else { return 0 }
+    let n = std.hot.try_with_box_mut<Session<P>, u32>(session) { mut s =>
+        s.reply = std.bytes.of_str(advance<P>(mut s, msg))
+        s.reply.len().to_u32()
+    }
+    n ?? 0
+}
+
+/// Copy the last answer into `out`, which must be exactly its length.
+pub fn read<P: Page + std.Storable>(session: u64, mut out: [u8]) -> u32 {
+    let taken: Option<Session<P>> = std.hot.try_box_take<Session<P>>(session)
+    let .Some(s) = taken else { return 0 }
+    let n: u32 = 0
+    if s.reply.len() == out.len() {
+        out.copy_from(s.reply)
+        n = out.len().to_u32()
+    }
+    let _ = std.hot.try_box_put<Session<P>>(session, move s)
+    n
+}
+
+/// One message in, one answer out: the calls to make, and the page.
+fn advance<P: Page + std.Storable>(mut s: Session<P>, msg: std.json.Value) -> str {
+    s.link.calls = []
+    s.link.round += 1
+    if text_at(msg, "kind") == "beat" {
+        let held = s.held.clone()
+        s.held = []
+        for h in held {
+            let parsed: Option<std.json.Value> = try std.json.Value.parse(h)
+            if parsed is .Some(v) { let _ = take(mut s.link, v) }
+        }
+    } else if !take(mut s.link, msg) {
+        s.page.on(mut s.link, Event { name: text_at(msg, "name"), value: text_at(msg, "value") })
+    }
+    let body = s.page.view(mut s.link)
+    settle(mut s.link)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("calls")
+    w.begin_array()
+    for c in s.link.calls.clone() {
+        if s.page.pretend(s.link, c) is .Some(made_up) {
+            s.held.push("{\"kind\":\"replies\",\"replies\":[{\"id\":${c.id},\"result\":$made_up}]}")
+            continue
+        }
+        w.begin_object()
+        w.key("id"); w.u64(c.id)
+        w.key("via"); w.str(c.via)
+        w.key("wallet"); w.str(s.link.chosen)
+        w.key("method"); w.str(c.method)
+        w.key("params"); w.raw(c.params) ?? w.null()
+        w.end_object()
+    }
+    w.end_array()
+    w.key("beat"); w.bool(!s.held.is_empty())
+    // So the browser can offer the same wallet next time.
+    w.key("wallet"); w.str(if s.link.who is .Some(_) { s.link.chosen.clone() } else { "" })
+    // Keep watching for the receipt even when the tab is hidden.
+    w.key("watch"); w.bool(s.link.now is .Sent { .. })
+    w.key("html"); w.str(body.as_str())
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+/// A page running without a browser, for tests. Give the page a `pretend` so there's something to answer it.
+pub struct Stage<P> {
+    session: Session<P>,
+    html: str,
+}
+
+pub fn stage<P: Page + std.Storable>(move page: P, chain: Chain) -> Stage<P> {
+    let s = Stage<P> { session: Session<P> { page: move page, link: Link.new(chain), held: [], reply: [] }, html: "" }
+    play(mut s, "{\"kind\":\"start\"}")
+    s
+}
+
+fn play<P: Page + std.Storable>(mut s: Stage<P>, message: str) {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(message)
+    let .Some(m) = parsed else { return }
+    let out: Option<std.json.Value> = try std.json.Value.parse(advance<P>(mut s.session, m))
+    if out is .Some(v) { s.html = text_at(v, "html") }
+}
+
+/// Press something, as `data-on` and `data-value` would.
+pub fn Stage.press<P: Page + std.Storable>(mut s: Stage<P>, name: str, value: str = "") {
+    play(mut s, "{\"kind\":\"event\",\"name\":${std.json.encode<str>(name)},\"value\":${std.json.encode<str>(value)}}")
+}
+
+/// Let pretend answers arrive, and time pass.
+pub fn Stage.wait<P: Page + std.Storable>(mut s: Stage<P>) {
+    for _ in 0..4u64 {
+        play(mut s, "{\"kind\":\"beat\"}")
+        play(mut s, "{\"kind\":\"tick\"}")
+    }
+}
+
+/// What the page shows now.
+pub fn Stage.html<P>(s: Stage<P>) -> str { s.html.clone() }

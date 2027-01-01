@@ -1,0 +1,80 @@
+namespace blood3
+
+/// A Merkle tree over addresses, hashed the way OpenZeppelin's `MerkleProof` checks it:
+/// double-hashed leaves and sorted pairs.
+pub struct Allowlist {
+    members: Vec<Address>,
+    levels: Vec<Vec<[u8; 32]>>,
+}
+
+fn less(a: [u8; 32], b: [u8; 32]) -> bool {
+    for i in 0..32u64 { if a[i] != b[i] { return a[i] < b[i] } }
+    false
+}
+
+fn pair(a: [u8; 32], b: [u8; 32]) -> [u8; 32] {
+    let both: Vec<u8> = Vec.with_capacity(64)
+    if less(a, b) { both.push_bytes(a); both.push_bytes(b) } else { both.push_bytes(b); both.push_bytes(a) }
+    std.crypto.keccak256(both)
+}
+
+/// The leaf for one address.
+pub fn leaf(a: Address) -> [u8; 32] {
+    let raw: Vec<u8> = Vec.filled(12, 0)
+    raw.push_bytes(a.bytes)
+    std.crypto.keccak256(std.crypto.keccak256(raw))
+}
+
+/// Read one address per line. Blank lines and `#` comments are skipped, duplicates are dropped.
+/// Fails with the number of the first line that isn't an address.
+pub fn Allowlist.parse(text: str) -> Result<Allowlist, u64> {
+    let words: Vec<str> = []
+    let n: u64 = 0
+    for raw in text.split("\n") {
+        n += 1
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let .Some(a) = Address.parse(line) else { return .Err(n) }
+        words.push(a.lower())
+    }
+    words.sort()
+    words.dedup()
+    let members: Vec<Address> = []
+    for w in words { members.push(Address.parse(w) ?? ZERO_ADDRESS) }
+    let level: Vec<[u8; 32]> = []
+    for m in members { level.push(leaf(m)) }
+    let levels: Vec<Vec<[u8; 32]>> = []
+    while level.len() > 1 {
+        let next: Vec<[u8; 32]> = []
+        let i: u64 = 0
+        while i < level.len() {
+            next.push(if i + 1 < level.len() { pair(level[i], level[i + 1]) } else { level[i] })
+            i += 2
+        }
+        levels.push(move level)
+        level = move next
+    }
+    levels.push(move level)
+    .Ok(Allowlist { members: move members, levels: move levels })
+}
+
+/// The root to store in the contract, or zero for an empty list.
+pub fn Allowlist.root(a: Allowlist) -> [u8; 32] {
+    let top = a.levels.len() - 1
+    if a.levels[top].is_empty() { return [0u8; 32] }
+    a.levels[top][0]
+}
+
+/// The proof for an address, or `None` if it isn't listed.
+pub fn Allowlist.proof(a: Allowlist, who: Address) -> Option<Vec<Vec<u8>>> {
+    let at: Option<u64> = .None
+    for i in 0..a.members.len() { if a.members[i] == who { at = .Some(i) } }
+    let .Some(i) = at else { return .None }
+    let out: Vec<Vec<u8>> = []
+    for level in a.levels {
+        let other = i ^ 1
+        if other < level.len() { out.push(level[other].to_vec()) }
+        i = i / 2
+    }
+    .Some(out)
+}

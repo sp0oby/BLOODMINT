@@ -1,0 +1,52 @@
+/// A pretend chain and wallet, so the page works before you have a contract. The tests use it too.
+namespace bloodmint
+
+const VISITOR: str = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
+
+pub struct Demo {
+    supply: u64,
+    minted: u64,
+    sent: u64,
+}
+
+pub fn Demo.new() -> Demo { Demo { supply: 137, minted: 0, sent: 0 } }
+
+fn Demo.answer(mut d: Demo, call: blood3.Call, quantity: u64, link: blood3.Link) -> Option<str> {
+    let nft = drop().nft()
+    let visitor = blood3.Address.parse(VISITOR) ?? blood3.ZERO_ADDRESS
+    match call.method {
+        "eth_requestAccounts" | "eth_accounts" => return .Some(blood3.answer_account(visitor)),
+        "eth_chainId" => return .Some("\"${blood3.quantity(uint.U256.from_u64(drop().chain.id))}\""),
+        "eth_sendTransaction" => {
+            d.sent += 1
+            return .Some(blood3.answer_number(d.sent))
+        },
+        "eth_getTransactionReceipt" => {
+            // The chain moves on once: a page asks for its receipt until it has one.
+            if !(link.tx() is .Sent { .. }) { return .None }
+            let logs: Vec<blood3.Log> = []
+            for i in 0..quantity {
+                logs.push(blood3.Log { address: nft.at, topics: [blood3.topic("Transfer(address,address,uint256)"), word(.Address { v: blood3.ZERO_ADDRESS }), word(.Address { v: visitor }), word(blood3.of_u64(d.supply + i + 1))], data: [] })
+            }
+            d.supply += quantity
+            d.minted += quantity
+            return .Some(blood3.answer_receipt(logs))
+        },
+        "eth_call" => {},
+        _ => return .None,
+    }
+    let n: u64 = if call.asks(nft.phase()) { 2 }
+        else if call.asks(nft.price()) { 10_000_000_000_000_000 }
+        else if call.asks(nft.allowlist_price()) { 5_000_000_000_000_000 }
+        else if call.asks(nft.max_supply()) { 333 }
+        else if call.asks(nft.total_supply()) { d.supply }
+        else if call.asks(nft.max_per_wallet()) { 5 }
+        else if call.asks(nft.minted(visitor)) { d.minted }
+        else { 0 }
+    .Some(blood3.answer_number(n))
+}
+
+fn word(v: blood3.Value) -> Vec<u8> {
+    let out: Option<Vec<u8>> = try blood3.encode([if v is .Address { .. } { .Address } else { .Uint { bits: 256 } }], [v.clone()])
+    out ?? []
+}

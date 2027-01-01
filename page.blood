@@ -1,0 +1,323 @@
+/// The mint page: what it shows and what the buttons do.
+namespace bloodmint
+
+/// What the page remembers between clicks. Everything else comes from the chain.
+pub struct Mint {
+    /// The piece the panel takes its color from.
+    piece: u64,
+    /// Whether that piece fills the sheet.
+    open: bool,
+    quantity: u64,
+    /// The wallet list is open.
+    choosing: bool,
+    list: Option<blood3.Allowlist>,
+    demo: Demo,
+}
+
+pub fn Mint.new() -> Mint { Mint { piece: 0, open: false, quantity: 1, choosing: false, list: .None, demo: Demo.new() } }
+
+/// What the contract says about the sale. If your contract names things differently, run
+/// `blood run binder.main` on its ABI and change the calls here.
+struct Sale {
+    /// 0 closed, 1 allowlist, 2 public.
+    phase: u64,
+    price: uint.U256,
+    supply: uint.U256,
+    minted: uint.U256,
+    /// Zero means no limit.
+    per_wallet: uint.U256,
+}
+
+fn sale(mut link: blood3.Link) -> Option<Sale> {
+    let nft = drop().nft()
+    // Ask for everything up front, so it all goes out together.
+    let phase = link.get(nft.phase())
+    let public_price = link.get(nft.price())
+    let list_price = link.get(nft.allowlist_price())
+    let supply = link.get(nft.max_supply())
+    let minted = link.get(nft.total_supply())
+    let limit = link.get(nft.max_per_wallet())
+    let (.Some(ph), .Some(pp), .Some(lp), .Some(s), .Some(m), .Some(l)) = (phase, public_price, list_price, supply, minted, limit) else { return .None }
+    .Some(Sale { phase: ph, price: if ph == 1 { lp } else { pp }, supply: s, minted: m, per_wallet: l })
+}
+
+/// The one thing the button is about.
+@derive(Copy, Eq, Show)
+pub enum Status {
+    Loading, Unreachable, NoContract, Closed, SoldOut, NoWallet, Connect, Choosing, Connecting, WrongChain,
+    ReadingWallet, NotListed, WalletLimit, Ready, Checking, Signing, Sent, Done,
+}
+
+/// Where the visitor is, how many they may mint, and their allowlist proof.
+struct Now { status: Status, most: u64, proof: Vec<Vec<u8>> }
+
+fn at(status: Status) -> Now { Now { status, most: 0, proof: [] } }
+
+fn now(mut p: Mint, mut link: blood3.Link, found: Option<Sale>) -> Now {
+    match link.tx() {
+        .Checking => return at(.Checking),
+        .Signing => return at(.Signing),
+        .Sent { .. } => return at(.Sent),
+        .Done { .. } => return at(.Done),
+        .None => {},
+    }
+    let .Some(s) = found else {
+        return at(match link.reads() { .Unreachable => .Unreachable, .WrongContract => .NoContract, _ => .Loading })
+    }
+    let left = s.supply.saturating_sub(s.minted)
+    if left.is_zero() { return at(.SoldOut) }
+    if s.phase == 0 { return at(.Closed) }
+    if link.is_connecting() { return at(.Connecting) }
+    let .Some(who) = link.account() else {
+        return at(if link.wallets().is_empty() { .NoWallet } else if p.choosing { .Choosing } else { .Connect })
+    }
+    let .Some(right) = link.on_right_chain() else { return at(.ReadingWallet) }
+    if !right { return at(.WrongChain) }
+
+    let proof: Vec<Vec<u8>> = []
+    if s.phase == 1 {
+        if p.list is .None {
+            if link.file("allowlist.txt") is .Some(text) { if blood3.Allowlist.parse(text) is .Ok(list) { p.list = .Some(list.clone()) } }
+        }
+        let .Some(list) = p.list else { return at(if link.reads() == .Unreachable { .Unreachable } else { .ReadingWallet }) }
+        let .Some(own) = list.proof(who) else { return at(.NotListed) }
+        proof = own.clone()
+    }
+    let .Some(already) = link.get(drop().nft().minted(who)) else { return at(.ReadingWallet) }
+    let most = std.num.min(drop().max_per_tx, left.to_u64_saturating())
+    if !s.per_wallet.is_zero() { most = std.num.min(most, s.per_wallet.saturating_sub(already).to_u64_saturating()) }
+    Now { status: if most == 0 { .WalletLimit } else { .Ready }, most, proof }
+}
+
+fn button(s: Status, quantity: u64, cost: uint.U256) -> str {
+    match s {
+        .Loading => "Loading",
+        .Unreachable | .NoContract => "Try again",
+        .Closed => "Not open yet",
+        .SoldOut => "Sold out",
+        .NoWallet => "No wallet found",
+        .Connect => "Connect wallet",
+        .Choosing => "Cancel",
+        .Connecting => "Check your wallet",
+        .WrongChain => "Switch to ${drop().chain.name}",
+        .ReadingWallet => "Reading your wallet",
+        .NotListed => "Not on the allowlist",
+        .WalletLimit => "Limit reached",
+        .Ready => if cost.is_zero() { "Mint $quantity" } else { "Mint $quantity for ${money(cost)}" },
+        .Checking => "Checking",
+        .Signing => "Confirm in your wallet",
+        .Sent => "Minting",
+        .Done => "Mint more",
+    }
+}
+
+fn help(s: Status, link: blood3.Link) -> str {
+    let chain = drop().chain.name
+    match s {
+        .Unreachable => "Can't reach $chain right now.",
+        .NoContract => "There's no mint contract at this address on $chain.",
+        .NoWallet => "Open this page in a browser with a wallet, or inside your wallet app's own browser.",
+        .WrongChain => "Your wallet is on another network.",
+        .NotListed => "This wallet can mint when the public phase opens.",
+        .WalletLimit => "This wallet has minted all it can.",
+        .Sent => if link.tx() is .Sent { ticks, .. } { if ticks > 90 { "Still waiting for the network. It's safe to leave this page." } else { "" } } else { "" },
+        _ => "",
+    }
+}
+
+/// Why the last try didn't work, in the contract's own terms where it gave any.
+fn trouble(link: blood3.Link) -> str {
+    if link.failure() is .Some(.Refused { data }) {
+        if nft.reason(data.clone()) is .Some(r) {
+            match r {
+                .PhaseClosed => return "Minting just closed.",
+                .NotOnAllowlist => return "This wallet isn't on the allowlist.",
+                .SoldOut => return "There aren't that many left.",
+                .OverWalletLimit => return "That's over the limit for one wallet.",
+                .WrongPrice => return "The price just changed. Check it and try again.",
+                _ => {},
+            }
+        }
+    }
+    link.why()
+}
+
+fn money(wei: uint.U256) -> str { if wei.is_zero() { "Free" } else { "${blood3.format_ether(wei)} ${drop().chain.symbol}" } }
+
+/// How much of the drop is minted, in percent. It only looks empty or full when it is.
+fn filled(f: Sale) -> u64 {
+    if f.minted.is_zero() { return 0 }
+    if f.minted >= f.supply { return 100 }
+    let share: Option<uint.U256> = try f.minted.saturating_mul(uint.U256.from_u64(100)).div(f.supply)
+    std.num.max(1, (share ?? uint.U256.ZERO).to_u64_saturating())
+}
+
+fn is_pressable(s: Status) -> bool {
+    match s { .Unreachable | .NoContract | .Connect | .Choosing | .WrongChain | .Ready | .Done => true, _ => false }
+}
+
+impl blood3.Page for Mint {
+    fn view(mut p: Mint, mut link: blood3.Link) -> html.Html {
+        let d = drop()
+        if d.is_demo() { link.pretend_wallet("Demo wallet") }
+        let found = sale(mut link)
+        let here = now(mut p, mut link, found)
+        let s = here.status
+        let quantity = std.num.max(1, std.num.min(p.quantity, here.most))
+
+        let sheet = html.each_indexed(d.art, { file, i =>
+            let open = p.open && i == p.piece
+            html"<button type='button' class='${if open { "piece open" } else { "piece" }}' data-on='piece' data-value='$i' aria-label='${if open { "Back to the whole sheet" } else { "Open piece ${i + 1}" }}'><img src='art/$file' alt='' decoding='async'></button>"
+        })
+
+        let facts = if found is .Some(f) {
+            let phase = match f.phase { 0 => "Not open yet", 1 => "Open to the allowlist", _ => "Open to everyone" }
+            let limit = if f.per_wallet.is_zero() { "" } else { ", up to ${blood3.grouped(f.per_wallet)} per wallet" }
+            html"""
+<p>${blood3.grouped(f.minted)} of ${blood3.grouped(f.supply)} minted</p>
+<div class="bar"><svg aria-hidden="true"><rect width="${filled(f)}%" height="100%"/></svg></div>
+<p><span class="price">${money(f.price)}</span>${if f.price.is_zero() { "" } else { " each" }}$limit</p>
+<p>$phase</p>
+"""
+        } else {
+            html"<p></p><div class='bar'><svg aria-hidden='true'></svg></div><p></p><p></p>"
+        }
+
+        let order = html.Html.empty()
+        if s == .Ready && here.most > 1 {
+            order = html"""
+<div class="order" role="group" aria-label="How many">
+<button type="button" data-on="less" aria-label="One fewer" ${html.flag("disabled", quantity == 1)}>−</button>
+<output>$quantity</output>
+<button type="button" data-on="more" aria-label="One more" ${html.flag("disabled", quantity == here.most)}>+</button>
+</div>
+"""
+        }
+        let cost = if found is .Some(f) { f.price.saturating_mul(uint.U256.from_u64(quantity)) } else { uint.U256.ZERO }
+
+        let wallets = html.Html.empty()
+        if s == .Choosing {
+            let rows = html.each(link.wallets(), { w =>
+                let icon = if w.icon.is_empty() { html.Html.empty() } else { html"<img src='${w.icon}' alt=''>" }
+                html"<li><button type='button' data-on='choose' data-value='${w.id}'>$icon${w.name}</button></li>"
+            })
+            wallets = html"<ul class='wallets'>$rows</ul>"
+        }
+
+        let result = html.Html.empty()
+        let hash = ""
+        match link.tx() {
+            .Sent { hash: h, .. } => hash = h.clone(),
+            .Done { hash: h, logs } => {
+                hash = h.clone()
+                let ids = html.each(own_mints(link, logs), { id => html"<li>#${"$id"}</li>" })
+                result = html"<p>You minted</p><ol class='ids'>$ids</ol>"
+            },
+            _ => {},
+        }
+
+        let links = html.each(d.links, { l =>
+            if d.link_target(l) is .Some(to) { html"<a href='$to' target='_blank' rel='noopener noreferrer'>${l.label}</a> " } else { html.Html.empty() }
+        })
+        let account = html.Html.empty()
+        if link.account() is .Some(a) {
+            account = html"<span><span class='account'>${a.short()}</span> <button type='button' data-on='disconnect' data-forget>Disconnect</button></span> "
+        }
+        let receipt = html.Html.empty()
+        if !hash.is_empty() && !d.is_demo() && !d.chain.explorer.is_empty() {
+            receipt = html"<a href='${d.chain.tx_page(hash)}' target='_blank' rel='noopener noreferrer'>View transaction</a> "
+        }
+        let demo = if d.is_demo() { html"<p>This is a demo. Nothing here is real.</p>" } else { html.Html.empty() }
+        let note = trouble(link)
+        if note.is_empty() { note = help(s, link) }
+
+        html"""
+<main data-piece="${p.piece}" data-status="${"$s".replace("Status.", "")}">
+<div class="sheet">$sheet</div>
+<div class="panel"><div class="words">
+<header><h1>${d.name}</h1><p>${d.description}</p>$demo</header>
+<section>
+<div class="facts">$facts</div>
+<div class="mint">
+<p class="note" role="status">$note</p>
+<div>$result</div>
+<div>$wallets</div>
+<div class="buy">$order<button type="button" class="press" data-on="press" ${html.flag("disabled", !is_pressable(s))}>${button(s, quantity, cost)}</button></div>
+<p class="links">$account$receipt$links</p>
+</div>
+</section>
+</div></div>
+<button type="button" data-on="next" data-key="ArrowRight" hidden></button>
+<button type="button" data-on="back" data-key="ArrowLeft" hidden></button>
+<button type="button" data-on="sheet" data-key="Escape" hidden></button>
+</main>
+"""
+    }
+
+    fn on(mut p: Mint, mut link: blood3.Link, event: blood3.Event) {
+        let pieces = drop().art.len()
+        match event.name {
+            "piece" => for i in 0..pieces {
+                if event.value != "$i" { continue }
+                p.open = !(p.open && p.piece == i)
+                p.piece = i
+            },
+            // The arrow keys open the sheet's first piece, then move through the rest.
+            "next" => { if p.open { p.piece = (p.piece + 1) % pieces }; p.open = true },
+            "back" => { if p.open { p.piece = (p.piece + pieces - 1) % pieces }; p.open = true },
+            "sheet" => p.open = false,
+            "disconnect" => link.disconnect(),
+            "choose" => { p.choosing = false; link.connect(event.value) },
+            "press" | "more" | "less" => {
+                let found = sale(mut link)
+                let here = now(mut p, mut link, found)
+                let quantity = std.num.max(1, std.num.min(p.quantity, here.most))
+                if event.name == "more" { p.quantity = std.num.max(1, std.num.min(quantity + 1, here.most)); return }
+                if event.name == "less" { p.quantity = std.num.max(quantity, 2) - 1; return }
+                match here.status {
+                    .Unreachable | .NoContract => link.retry(),
+                    .Connect => {
+                        let all = link.wallets()
+                        if all.len() == 1 { link.connect(all[0].id) } else { p.choosing = true }
+                    },
+                    .Choosing => p.choosing = false,
+                    .WrongChain => link.switch_chain(),
+                    .Done => { p.quantity = 1; link.clear() },
+                    .Ready => if found is .Some(f) {
+                        p.quantity = quantity
+                        let amount = uint.U256.from_u64(quantity)
+                        let cost = f.price.saturating_mul(amount)
+                        let nft = drop().nft()
+                        link.send(if f.phase == 1 { nft.allowlist_mint(amount, here.proof).paying(cost) } else { nft.mint(amount).paying(cost) })
+                    },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+    }
+
+    fn pretend(mut p: Mint, link: blood3.Link, call: blood3.Call) -> Option<str> {
+        if !drop().is_demo() { return .None }
+        p.demo.answer(call, p.quantity, link)
+    }
+}
+
+/// The tokens a finished mint gave this account.
+fn own_mints(link: blood3.Link, logs: Vec<blood3.Log>) -> Vec<uint.U256> {
+    let out: Vec<uint.U256> = []
+    for t in drop().nft().transfer_events(logs) {
+        if t.from_ == blood3.ZERO_ADDRESS && link.account() == .Some(t.to) { out.push(t.token_id) }
+    }
+    out
+}
+
+// How the browser reaches the page.
+@export("blood3_open")
+pub fn open() -> u64 { blood3.open(Mint.new(), drop().chain) }
+
+@export("blood3_step")
+pub fn step(session: u64, message: [u8]) -> u32 { blood3.step<Mint>(session, message) }
+
+@export("blood3_read")
+pub fn read(session: u64, mut out: [u8]) -> u32 { blood3.read<Mint>(session, mut out) }

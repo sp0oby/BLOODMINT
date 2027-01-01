@@ -1,0 +1,42 @@
+namespace blood3.kit
+
+pub const PORT: u16 = 4173
+
+fn kind(path: str) -> str {
+    for p in [(".html", "text/html; charset=utf-8"), (".css", "text/css"), (".js", "text/javascript"), (".json", "application/json"), (".wasm", "application/wasm"), (".woff2", "font/woff2"), (".png", "image/png"), (".webp", "image/webp"), (".avif", "image/avif"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".gif", "image/gif"), (".svg", "image/svg+xml")] {
+        if path.ends_with(p.0) { return p.1.clone() }
+    }
+    "text/plain; charset=utf-8"
+}
+
+/// Serves dist/ to this computer only.
+pub layer Files: http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/{file}", 1)?
+        b.add(.Get, "/{folder}/{file}", 2)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let path = "dist"
+        for i in 0..req.route_id.to_u64() {
+            let part = req.param(i) ?? ""
+            if part.is_empty() || part.contains("/") || part.contains("\\") || part.starts_with(".") { return http.Response.status(404) }
+            path.push("/$part")
+        }
+        if req.route_id == 0 { path.push("/index.html") }
+        let found: Option<Vec<u8>> = try std.sys.Fs.read(path)
+        let .Some(bytes) = found else { return http.Response.status(404) }
+        http.Response.bytes(200, move bytes).with_content_type(kind(path)).with_header("cache-control", "no-store")
+    }
+}
+
+/// Serve `dist/` until Ctrl+C. Provide `kit.Files` around it.
+pub fn serve() needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Problem } {
+    std.sys.Stdio.eprintln("  open       http://localhost:$PORT   (Ctrl+C to stop)")
+    http.serve(PORT) catch {
+        std.sys.IoError { .. } => fail Problem { msg: "can't use port $PORT. Is something else running there?" },
+        _ => fail Problem { msg: "the routes clash" },
+    }
+}

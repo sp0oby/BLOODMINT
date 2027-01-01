@@ -1,0 +1,50 @@
+/// What a drop is made of, and the checks on it.
+namespace bloodmint
+
+@derive(Eq, Show)
+pub struct Link { label: str, to: str }
+
+@derive(Eq, Show)
+pub struct Drop {
+    name: str,
+    description: str,
+    url: str,
+    contract: str,
+    max_per_tx: u64,
+    art: Vec<str>,
+    color: str,
+    chain: blood3.Chain,
+    links: Vec<Link>,
+}
+
+pub fn Drop.is_demo(d: Drop) -> bool { d.contract == "demo" }
+
+/// The contract, ready to be asked things.
+pub fn Drop.nft(d: Drop) -> nft.Contract { nft.at(blood3.Address.parse(d.contract) ?? blood3.ZERO_ADDRESS) }
+
+/// Where a link goes, or `None` if there's nothing to point at yet.
+pub fn Drop.link_target(d: Drop, l: Link) -> Option<str> {
+    if l.to != "contract" { return .Some(l.to.clone()) }
+    if d.is_demo() || d.chain.explorer.is_empty() { return .None }
+    .Some(d.chain.address_page(d.nft().at))
+}
+
+fn is_color(s: str) -> bool { s.len() == 7 && s.starts_with("#") && blood3.unhex("0x${s[1..7]}") is .Some(_) }
+
+/// The first thing wrong with the settings, if anything is.
+pub fn Drop.problem(d: Drop) -> Option<str> {
+    let low = std.text.ascii_lower_str(d.contract)
+    if !d.is_demo() && blood3.Address.parse(d.contract) is .None {
+        return .Some(if blood3.Address.parse(low) is .Some(_) { "the contract address has a typo: its checksum doesn't match. Copy it again" } else { "contract \"${d.contract}\" isn't an address: it should be 0x and 40 characters" })
+    }
+    if d.max_per_tx == 0 { return .Some("max_per_tx must be 1 or more") }
+    if d.art.is_empty() { return .Some("art needs at least one image") }
+    for a in d.art { if a.contains("/") || a.contains("\\") || a.starts_with(".") { return .Some("art \"$a\" must be a file name in art/, not a path") } }
+    if d.color != "art" && d.color != "paper" && !is_color(d.color) { return .Some("color \"${d.color}\" isn't \"art\", \"paper\" or a color like #ec1a80") }
+    if !blood3.kit.is_web_address(d.chain.rpc) { return .Some("the RPC \"${d.chain.rpc}\" must be a full https:// address") }
+    for a in [d.url.clone(), d.chain.explorer.clone()] {
+        if !a.is_empty() && (!blood3.kit.is_web_address(a) || a.ends_with("/")) { return .Some("\"$a\" must be a full https:// address with no / at the end") }
+    }
+    for l in d.links { if l.to != "contract" && !blood3.kit.is_web_address(l.to) { return .Some("the link \"${l.to}\" must be a full https:// address") } }
+    .None
+}

@@ -1,0 +1,689 @@
+/// Made from Mint.json by Blood3. Don't edit it: run the command again when the contract changes.
+namespace bloodmint.nft
+
+/// The contract at one address.
+@derive(Copy, Eq, Show)
+pub struct Contract { at: blood3.Address }
+
+pub fn at(address: blood3.Address) -> Contract { Contract { at: address } }
+
+/// `acceptOwnership() nonpayable`
+pub fn Contract.accept_ownership(c: Contract) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("acceptOwnership()", [], []), value: uint.U256.ZERO }
+}
+
+/// `allowlistMint(uint256,bytes32[]) payable`
+pub fn Contract.allowlist_mint(c: Contract, quantity: uint.U256, proof: Vec<Vec<u8>>) -> blood3.Payable {
+    blood3.Payable { to: c.at, data: blood3.call_data("allowlistMint(uint256,bytes32[])", [.Uint { bits: 256 }, .List { of: [.Fixed { size: 32 }] }], [blood3.Value.Number { v: quantity }, blood3.Value.Many { v: proof.map({ x0 => blood3.Value.Bytes { v: x0.clone() } }) }]) }
+}
+
+/// `allowlistPrice() view returns (uint256)`
+pub fn Contract.allowlist_price(c: Contract) -> blood3.Read<uint.U256> {
+    blood3.Read { to: c.at, data: blood3.call_data("allowlistPrice()", [], []), answer: answer_allowlist_price }
+}
+
+fn take_allowlist_price(data: Vec<u8>) -> uint.U256 fails { blood3.BadData } {
+    let all = blood3.decode([.Uint { bits: 256 }], data)?
+    let out0 = blood3.as_u256(all[0])?
+    out0
+}
+
+fn answer_allowlist_price(move data: Vec<u8>) -> Option<uint.U256> {
+    let out: Option<uint.U256> = try take_allowlist_price(data)
+    out
+}
+
+/// `approve(address,uint256) nonpayable`
+pub fn Contract.approve(c: Contract, to: blood3.Address, token_id: uint.U256) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("approve(address,uint256)", [.Address, .Uint { bits: 256 }], [blood3.Value.Address { v: to }, blood3.Value.Number { v: token_id }]), value: uint.U256.ZERO }
+}
+
+/// `balanceOf(address) view returns (uint256)`
+pub fn Contract.balance_of(c: Contract, owner: blood3.Address) -> blood3.Read<uint.U256> {
+    blood3.Read { to: c.at, data: blood3.call_data("balanceOf(address)", [.Address], [blood3.Value.Address { v: owner }]), answer: answer_balance_of }
+}
+
+fn take_balance_of(data: Vec<u8>) -> uint.U256 fails { blood3.BadData } {
+    let all = blood3.decode([.Uint { bits: 256 }], data)?
+    let out0 = blood3.as_u256(all[0])?
+    out0
+}
+
+fn answer_balance_of(move data: Vec<u8>) -> Option<uint.U256> {
+    let out: Option<uint.U256> = try take_balance_of(data)
+    out
+}
+
+/// `getApproved(uint256) view returns (address)`
+pub fn Contract.get_approved(c: Contract, token_id: uint.U256) -> blood3.Read<blood3.Address> {
+    blood3.Read { to: c.at, data: blood3.call_data("getApproved(uint256)", [.Uint { bits: 256 }], [blood3.Value.Number { v: token_id }]), answer: answer_get_approved }
+}
+
+fn take_get_approved(data: Vec<u8>) -> blood3.Address fails { blood3.BadData } {
+    let all = blood3.decode([.Address], data)?
+    let out0 = blood3.as_address(all[0])?
+    out0
+}
+
+fn answer_get_approved(move data: Vec<u8>) -> Option<blood3.Address> {
+    let out: Option<blood3.Address> = try take_get_approved(data)
+    out
+}
+
+/// `isApprovedForAll(address,address) view returns (bool)`
+pub fn Contract.is_approved_for_all(c: Contract, owner: blood3.Address, operator: blood3.Address) -> blood3.Read<bool> {
+    blood3.Read { to: c.at, data: blood3.call_data("isApprovedForAll(address,address)", [.Address, .Address], [blood3.Value.Address { v: owner }, blood3.Value.Address { v: operator }]), answer: answer_is_approved_for_all }
+}
+
+fn take_is_approved_for_all(data: Vec<u8>) -> bool fails { blood3.BadData } {
+    let all = blood3.decode([.Bool], data)?
+    let out0 = blood3.as_bool(all[0])?
+    out0
+}
+
+fn answer_is_approved_for_all(move data: Vec<u8>) -> Option<bool> {
+    let out: Option<bool> = try take_is_approved_for_all(data)
+    out
+}
+
+/// `lockMetadata() nonpayable`
+pub fn Contract.lock_metadata(c: Contract) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("lockMetadata()", [], []), value: uint.U256.ZERO }
+}
+
+/// `maxPerWallet() view returns (uint256)`
+pub fn Contract.max_per_wallet(c: Contract) -> blood3.Read<uint.U256> {
+    blood3.Read { to: c.at, data: blood3.call_data("maxPerWallet()", [], []), answer: answer_max_per_wallet }
+}
+
+fn take_max_per_wallet(data: Vec<u8>) -> uint.U256 fails { blood3.BadData } {
+    let all = blood3.decode([.Uint { bits: 256 }], data)?
+    let out0 = blood3.as_u256(all[0])?
+    out0
+}
+
+fn answer_max_per_wallet(move data: Vec<u8>) -> Option<uint.U256> {
+    let out: Option<uint.U256> = try take_max_per_wallet(data)
+    out
+}
+
+/// `maxSupply() view returns (uint256)`
+pub fn Contract.max_supply(c: Contract) -> blood3.Read<uint.U256> {
+    blood3.Read { to: c.at, data: blood3.call_data("maxSupply()", [], []), answer: answer_max_supply }
+}
+
+fn take_max_supply(data: Vec<u8>) -> uint.U256 fails { blood3.BadData } {
+    let all = blood3.decode([.Uint { bits: 256 }], data)?
+    let out0 = blood3.as_u256(all[0])?
+    out0
+}
+
+fn answer_max_supply(move data: Vec<u8>) -> Option<uint.U256> {
+    let out: Option<uint.U256> = try take_max_supply(data)
+    out
+}
+
+/// `merkleRoot() view returns (bytes32)`
+pub fn Contract.merkle_root(c: Contract) -> blood3.Read<Vec<u8>> {
+    blood3.Read { to: c.at, data: blood3.call_data("merkleRoot()", [], []), answer: answer_merkle_root }
+}
+
+fn take_merkle_root(data: Vec<u8>) -> Vec<u8> fails { blood3.BadData } {
+    let all = blood3.decode([.Fixed { size: 32 }], data)?
+    let out0 = blood3.as_bytes(all[0])?
+    out0
+}
+
+fn answer_merkle_root(move data: Vec<u8>) -> Option<Vec<u8>> {
+    let out: Option<Vec<u8>> = try take_merkle_root(data)
+    out
+}
+
+/// `metadataLocked() view returns (bool)`
+pub fn Contract.metadata_locked(c: Contract) -> blood3.Read<bool> {
+    blood3.Read { to: c.at, data: blood3.call_data("metadataLocked()", [], []), answer: answer_metadata_locked }
+}
+
+fn take_metadata_locked(data: Vec<u8>) -> bool fails { blood3.BadData } {
+    let all = blood3.decode([.Bool], data)?
+    let out0 = blood3.as_bool(all[0])?
+    out0
+}
+
+fn answer_metadata_locked(move data: Vec<u8>) -> Option<bool> {
+    let out: Option<bool> = try take_metadata_locked(data)
+    out
+}
+
+/// `mint(uint256) payable`
+pub fn Contract.mint(c: Contract, quantity: uint.U256) -> blood3.Payable {
+    blood3.Payable { to: c.at, data: blood3.call_data("mint(uint256)", [.Uint { bits: 256 }], [blood3.Value.Number { v: quantity }]) }
+}
+
+/// `minted(address) view returns (uint256)`
+pub fn Contract.minted(c: Contract, arg0: blood3.Address) -> blood3.Read<uint.U256> {
+    blood3.Read { to: c.at, data: blood3.call_data("minted(address)", [.Address], [blood3.Value.Address { v: arg0 }]), answer: answer_minted }
+}
+
+fn take_minted(data: Vec<u8>) -> uint.U256 fails { blood3.BadData } {
+    let all = blood3.decode([.Uint { bits: 256 }], data)?
+    let out0 = blood3.as_u256(all[0])?
+    out0
+}
+
+fn answer_minted(move data: Vec<u8>) -> Option<uint.U256> {
+    let out: Option<uint.U256> = try take_minted(data)
+    out
+}
+
+/// `name() view returns (string)`
+pub fn Contract.name(c: Contract) -> blood3.Read<str> {
+    blood3.Read { to: c.at, data: blood3.call_data("name()", [], []), answer: answer_name }
+}
+
+fn take_name(data: Vec<u8>) -> str fails { blood3.BadData } {
+    let all = blood3.decode([.Text], data)?
+    let out0 = blood3.as_text(all[0])?
+    out0
+}
+
+fn answer_name(move data: Vec<u8>) -> Option<str> {
+    let out: Option<str> = try take_name(data)
+    out
+}
+
+/// `owner() view returns (address)`
+pub fn Contract.owner(c: Contract) -> blood3.Read<blood3.Address> {
+    blood3.Read { to: c.at, data: blood3.call_data("owner()", [], []), answer: answer_owner }
+}
+
+fn take_owner(data: Vec<u8>) -> blood3.Address fails { blood3.BadData } {
+    let all = blood3.decode([.Address], data)?
+    let out0 = blood3.as_address(all[0])?
+    out0
+}
+
+fn answer_owner(move data: Vec<u8>) -> Option<blood3.Address> {
+    let out: Option<blood3.Address> = try take_owner(data)
+    out
+}
+
+/// `ownerOf(uint256) view returns (address)`
+pub fn Contract.owner_of(c: Contract, token_id: uint.U256) -> blood3.Read<blood3.Address> {
+    blood3.Read { to: c.at, data: blood3.call_data("ownerOf(uint256)", [.Uint { bits: 256 }], [blood3.Value.Number { v: token_id }]), answer: answer_owner_of }
+}
+
+fn take_owner_of(data: Vec<u8>) -> blood3.Address fails { blood3.BadData } {
+    let all = blood3.decode([.Address], data)?
+    let out0 = blood3.as_address(all[0])?
+    out0
+}
+
+fn answer_owner_of(move data: Vec<u8>) -> Option<blood3.Address> {
+    let out: Option<blood3.Address> = try take_owner_of(data)
+    out
+}
+
+/// `pendingOwner() view returns (address)`
+pub fn Contract.pending_owner(c: Contract) -> blood3.Read<blood3.Address> {
+    blood3.Read { to: c.at, data: blood3.call_data("pendingOwner()", [], []), answer: answer_pending_owner }
+}
+
+fn take_pending_owner(data: Vec<u8>) -> blood3.Address fails { blood3.BadData } {
+    let all = blood3.decode([.Address], data)?
+    let out0 = blood3.as_address(all[0])?
+    out0
+}
+
+fn answer_pending_owner(move data: Vec<u8>) -> Option<blood3.Address> {
+    let out: Option<blood3.Address> = try take_pending_owner(data)
+    out
+}
+
+/// `phase() view returns (uint8)`
+pub fn Contract.phase(c: Contract) -> blood3.Read<u64> {
+    blood3.Read { to: c.at, data: blood3.call_data("phase()", [], []), answer: answer_phase }
+}
+
+fn take_phase(data: Vec<u8>) -> u64 fails { blood3.BadData } {
+    let all = blood3.decode([.Uint { bits: 8 }], data)?
+    let out0 = blood3.as_u64(all[0])?
+    out0
+}
+
+fn answer_phase(move data: Vec<u8>) -> Option<u64> {
+    let out: Option<u64> = try take_phase(data)
+    out
+}
+
+/// `price() view returns (uint256)`
+pub fn Contract.price(c: Contract) -> blood3.Read<uint.U256> {
+    blood3.Read { to: c.at, data: blood3.call_data("price()", [], []), answer: answer_price }
+}
+
+fn take_price(data: Vec<u8>) -> uint.U256 fails { blood3.BadData } {
+    let all = blood3.decode([.Uint { bits: 256 }], data)?
+    let out0 = blood3.as_u256(all[0])?
+    out0
+}
+
+fn answer_price(move data: Vec<u8>) -> Option<uint.U256> {
+    let out: Option<uint.U256> = try take_price(data)
+    out
+}
+
+/// `provenance() view returns (bytes32)`
+pub fn Contract.provenance(c: Contract) -> blood3.Read<Vec<u8>> {
+    blood3.Read { to: c.at, data: blood3.call_data("provenance()", [], []), answer: answer_provenance }
+}
+
+fn take_provenance(data: Vec<u8>) -> Vec<u8> fails { blood3.BadData } {
+    let all = blood3.decode([.Fixed { size: 32 }], data)?
+    let out0 = blood3.as_bytes(all[0])?
+    out0
+}
+
+fn answer_provenance(move data: Vec<u8>) -> Option<Vec<u8>> {
+    let out: Option<Vec<u8>> = try take_provenance(data)
+    out
+}
+
+/// `renounceOwnership() nonpayable`
+pub fn Contract.renounce_ownership(c: Contract) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("renounceOwnership()", [], []), value: uint.U256.ZERO }
+}
+
+/// `reserve(address,uint256) nonpayable`
+pub fn Contract.reserve(c: Contract, to: blood3.Address, quantity: uint.U256) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("reserve(address,uint256)", [.Address, .Uint { bits: 256 }], [blood3.Value.Address { v: to }, blood3.Value.Number { v: quantity }]), value: uint.U256.ZERO }
+}
+
+/// `safeTransferFrom(address,address,uint256) nonpayable`
+pub fn Contract.safe_transfer_from(c: Contract, from_: blood3.Address, to: blood3.Address, token_id: uint.U256) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("safeTransferFrom(address,address,uint256)", [.Address, .Address, .Uint { bits: 256 }], [blood3.Value.Address { v: from_ }, blood3.Value.Address { v: to }, blood3.Value.Number { v: token_id }]), value: uint.U256.ZERO }
+}
+
+/// `safeTransferFrom(address,address,uint256,bytes) nonpayable`
+pub fn Contract.safe_transfer_from_2(c: Contract, from_: blood3.Address, to: blood3.Address, token_id: uint.U256, data_: Vec<u8>) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("safeTransferFrom(address,address,uint256,bytes)", [.Address, .Address, .Uint { bits: 256 }, .Bytes], [blood3.Value.Address { v: from_ }, blood3.Value.Address { v: to }, blood3.Value.Number { v: token_id }, blood3.Value.Bytes { v: data_.clone() }]), value: uint.U256.ZERO }
+}
+
+/// `setApprovalForAll(address,bool) nonpayable`
+pub fn Contract.set_approval_for_all(c: Contract, operator: blood3.Address, approved: bool) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("setApprovalForAll(address,bool)", [.Address, .Bool], [blood3.Value.Address { v: operator }, blood3.Value.Bool { v: approved }]), value: uint.U256.ZERO }
+}
+
+/// `setBaseURI(string) nonpayable`
+pub fn Contract.set_base_uri(c: Contract, uri: str) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("setBaseURI(string)", [.Text], [blood3.of_text(uri)]), value: uint.U256.ZERO }
+}
+
+/// `setMerkleRoot(bytes32) nonpayable`
+pub fn Contract.set_merkle_root(c: Contract, root: Vec<u8>) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("setMerkleRoot(bytes32)", [.Fixed { size: 32 }], [blood3.Value.Bytes { v: root.clone() }]), value: uint.U256.ZERO }
+}
+
+/// `setPhase(uint8) nonpayable`
+pub fn Contract.set_phase(c: Contract, next: u64) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("setPhase(uint8)", [.Uint { bits: 8 }], [blood3.of_u64(next)]), value: uint.U256.ZERO }
+}
+
+/// `setPrices(uint256,uint256) nonpayable`
+pub fn Contract.set_prices(c: Contract, public_price: uint.U256, list_price: uint.U256) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("setPrices(uint256,uint256)", [.Uint { bits: 256 }, .Uint { bits: 256 }], [blood3.Value.Number { v: public_price }, blood3.Value.Number { v: list_price }]), value: uint.U256.ZERO }
+}
+
+/// `supportsInterface(bytes4) view returns (bool)`
+pub fn Contract.supports_interface(c: Contract, interface_id: Vec<u8>) -> blood3.Read<bool> {
+    blood3.Read { to: c.at, data: blood3.call_data("supportsInterface(bytes4)", [.Fixed { size: 4 }], [blood3.Value.Bytes { v: interface_id.clone() }]), answer: answer_supports_interface }
+}
+
+fn take_supports_interface(data: Vec<u8>) -> bool fails { blood3.BadData } {
+    let all = blood3.decode([.Bool], data)?
+    let out0 = blood3.as_bool(all[0])?
+    out0
+}
+
+fn answer_supports_interface(move data: Vec<u8>) -> Option<bool> {
+    let out: Option<bool> = try take_supports_interface(data)
+    out
+}
+
+/// `symbol() view returns (string)`
+pub fn Contract.symbol(c: Contract) -> blood3.Read<str> {
+    blood3.Read { to: c.at, data: blood3.call_data("symbol()", [], []), answer: answer_symbol }
+}
+
+fn take_symbol(data: Vec<u8>) -> str fails { blood3.BadData } {
+    let all = blood3.decode([.Text], data)?
+    let out0 = blood3.as_text(all[0])?
+    out0
+}
+
+fn answer_symbol(move data: Vec<u8>) -> Option<str> {
+    let out: Option<str> = try take_symbol(data)
+    out
+}
+
+/// `tokenURI(uint256) view returns (string)`
+pub fn Contract.token_uri(c: Contract, id: uint.U256) -> blood3.Read<str> {
+    blood3.Read { to: c.at, data: blood3.call_data("tokenURI(uint256)", [.Uint { bits: 256 }], [blood3.Value.Number { v: id }]), answer: answer_token_uri }
+}
+
+fn take_token_uri(data: Vec<u8>) -> str fails { blood3.BadData } {
+    let all = blood3.decode([.Text], data)?
+    let out0 = blood3.as_text(all[0])?
+    out0
+}
+
+fn answer_token_uri(move data: Vec<u8>) -> Option<str> {
+    let out: Option<str> = try take_token_uri(data)
+    out
+}
+
+/// `totalSupply() view returns (uint256)`
+pub fn Contract.total_supply(c: Contract) -> blood3.Read<uint.U256> {
+    blood3.Read { to: c.at, data: blood3.call_data("totalSupply()", [], []), answer: answer_total_supply }
+}
+
+fn take_total_supply(data: Vec<u8>) -> uint.U256 fails { blood3.BadData } {
+    let all = blood3.decode([.Uint { bits: 256 }], data)?
+    let out0 = blood3.as_u256(all[0])?
+    out0
+}
+
+fn answer_total_supply(move data: Vec<u8>) -> Option<uint.U256> {
+    let out: Option<uint.U256> = try take_total_supply(data)
+    out
+}
+
+/// `transferFrom(address,address,uint256) nonpayable`
+pub fn Contract.transfer_from(c: Contract, from_: blood3.Address, to: blood3.Address, token_id: uint.U256) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("transferFrom(address,address,uint256)", [.Address, .Address, .Uint { bits: 256 }], [blood3.Value.Address { v: from_ }, blood3.Value.Address { v: to }, blood3.Value.Number { v: token_id }]), value: uint.U256.ZERO }
+}
+
+/// `transferOwnership(address) nonpayable`
+pub fn Contract.transfer_ownership(c: Contract, new_owner: blood3.Address) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("transferOwnership(address)", [.Address], [blood3.Value.Address { v: new_owner }]), value: uint.U256.ZERO }
+}
+
+/// `withdraw(address) nonpayable`
+pub fn Contract.withdraw(c: Contract, to: blood3.Address) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("withdraw(address)", [.Address], [blood3.Value.Address { v: to }]), value: uint.U256.ZERO }
+}
+
+/// The event `Approval(address,address,uint256)`.
+@derive(Eq, Show)
+pub struct Approval {
+    owner: blood3.Address,
+    approved: blood3.Address,
+    token_id: uint.U256,
+}
+
+fn take_approval_event(log: blood3.Log) -> Approval fails { blood3.BadData } {
+    if log.topics.len() != 4 || log.topics[0] != blood3.topic("Approval(address,address,uint256)") { fail blood3.BadData {} }
+    let owner = blood3.as_address(blood3.decode([.Address], log.topics[1])?[0])?
+    let approved = blood3.as_address(blood3.decode([.Address], log.topics[2])?[0])?
+    let token_id = blood3.as_u256(blood3.decode([.Uint { bits: 256 }], log.topics[3])?[0])?
+    Approval { owner, approved, token_id }
+}
+
+/// Every `Approval` event this contract left in `logs`.
+pub fn Contract.approval_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<Approval> {
+    let out: Vec<Approval> = []
+    for log in logs {
+        if log.address != c.at { continue }
+        let one: Option<Approval> = try take_approval_event(log)
+        if one is .Some(event) { out.push(event.clone()) }
+    }
+    out
+}
+
+/// The event `ApprovalForAll(address,address,bool)`.
+@derive(Eq, Show)
+pub struct ApprovalForAll {
+    owner: blood3.Address,
+    operator: blood3.Address,
+    approved: bool,
+}
+
+fn take_approval_for_all_event(log: blood3.Log) -> ApprovalForAll fails { blood3.BadData } {
+    if log.topics.len() != 3 || log.topics[0] != blood3.topic("ApprovalForAll(address,address,bool)") { fail blood3.BadData {} }
+    let all = blood3.decode([.Bool], log.data)?
+    let owner = blood3.as_address(blood3.decode([.Address], log.topics[1])?[0])?
+    let operator = blood3.as_address(blood3.decode([.Address], log.topics[2])?[0])?
+    let approved = blood3.as_bool(all[0])?
+    ApprovalForAll { owner, operator, approved }
+}
+
+/// Every `ApprovalForAll` event this contract left in `logs`.
+pub fn Contract.approval_for_all_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<ApprovalForAll> {
+    let out: Vec<ApprovalForAll> = []
+    for log in logs {
+        if log.address != c.at { continue }
+        let one: Option<ApprovalForAll> = try take_approval_for_all_event(log)
+        if one is .Some(event) { out.push(event.clone()) }
+    }
+    out
+}
+
+/// The event `OwnershipTransferStarted(address,address)`.
+@derive(Eq, Show)
+pub struct OwnershipTransferStarted {
+    previous_owner: blood3.Address,
+    new_owner: blood3.Address,
+}
+
+fn take_ownership_transfer_started_event(log: blood3.Log) -> OwnershipTransferStarted fails { blood3.BadData } {
+    if log.topics.len() != 3 || log.topics[0] != blood3.topic("OwnershipTransferStarted(address,address)") { fail blood3.BadData {} }
+    let previous_owner = blood3.as_address(blood3.decode([.Address], log.topics[1])?[0])?
+    let new_owner = blood3.as_address(blood3.decode([.Address], log.topics[2])?[0])?
+    OwnershipTransferStarted { previous_owner, new_owner }
+}
+
+/// Every `OwnershipTransferStarted` event this contract left in `logs`.
+pub fn Contract.ownership_transfer_started_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<OwnershipTransferStarted> {
+    let out: Vec<OwnershipTransferStarted> = []
+    for log in logs {
+        if log.address != c.at { continue }
+        let one: Option<OwnershipTransferStarted> = try take_ownership_transfer_started_event(log)
+        if one is .Some(event) { out.push(event.clone()) }
+    }
+    out
+}
+
+/// The event `OwnershipTransferred(address,address)`.
+@derive(Eq, Show)
+pub struct OwnershipTransferred {
+    previous_owner: blood3.Address,
+    new_owner: blood3.Address,
+}
+
+fn take_ownership_transferred_event(log: blood3.Log) -> OwnershipTransferred fails { blood3.BadData } {
+    if log.topics.len() != 3 || log.topics[0] != blood3.topic("OwnershipTransferred(address,address)") { fail blood3.BadData {} }
+    let previous_owner = blood3.as_address(blood3.decode([.Address], log.topics[1])?[0])?
+    let new_owner = blood3.as_address(blood3.decode([.Address], log.topics[2])?[0])?
+    OwnershipTransferred { previous_owner, new_owner }
+}
+
+/// Every `OwnershipTransferred` event this contract left in `logs`.
+pub fn Contract.ownership_transferred_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<OwnershipTransferred> {
+    let out: Vec<OwnershipTransferred> = []
+    for log in logs {
+        if log.address != c.at { continue }
+        let one: Option<OwnershipTransferred> = try take_ownership_transferred_event(log)
+        if one is .Some(event) { out.push(event.clone()) }
+    }
+    out
+}
+
+/// The event `PhaseSet(uint8)`.
+@derive(Eq, Show)
+pub struct PhaseSet {
+    phase: u64,
+}
+
+fn take_phase_set_event(log: blood3.Log) -> PhaseSet fails { blood3.BadData } {
+    if log.topics.len() != 1 || log.topics[0] != blood3.topic("PhaseSet(uint8)") { fail blood3.BadData {} }
+    let all = blood3.decode([.Uint { bits: 8 }], log.data)?
+    let phase = blood3.as_u64(all[0])?
+    PhaseSet { phase }
+}
+
+/// Every `PhaseSet` event this contract left in `logs`.
+pub fn Contract.phase_set_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<PhaseSet> {
+    let out: Vec<PhaseSet> = []
+    for log in logs {
+        if log.address != c.at { continue }
+        let one: Option<PhaseSet> = try take_phase_set_event(log)
+        if one is .Some(event) { out.push(event.clone()) }
+    }
+    out
+}
+
+/// The event `Transfer(address,address,uint256)`.
+@derive(Eq, Show)
+pub struct Transfer {
+    from_: blood3.Address,
+    to: blood3.Address,
+    token_id: uint.U256,
+}
+
+fn take_transfer_event(log: blood3.Log) -> Transfer fails { blood3.BadData } {
+    if log.topics.len() != 4 || log.topics[0] != blood3.topic("Transfer(address,address,uint256)") { fail blood3.BadData {} }
+    let from_ = blood3.as_address(blood3.decode([.Address], log.topics[1])?[0])?
+    let to = blood3.as_address(blood3.decode([.Address], log.topics[2])?[0])?
+    let token_id = blood3.as_u256(blood3.decode([.Uint { bits: 256 }], log.topics[3])?[0])?
+    Transfer { from_, to, token_id }
+}
+
+/// Every `Transfer` event this contract left in `logs`.
+pub fn Contract.transfer_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<Transfer> {
+    let out: Vec<Transfer> = []
+    for log in logs {
+        if log.address != c.at { continue }
+        let one: Option<Transfer> = try take_transfer_event(log)
+        if one is .Some(event) { out.push(event.clone()) }
+    }
+    out
+}
+
+/// The contract's own errors. Get one from `reason`.
+@derive(Eq, Show)
+pub enum Reason {
+    Erc721IncorrectOwner { sender: blood3.Address, token_id: uint.U256, owner: blood3.Address },
+    Erc721InsufficientApproval { operator: blood3.Address, token_id: uint.U256 },
+    Erc721InvalidApprover { approver: blood3.Address },
+    Erc721InvalidOperator { operator: blood3.Address },
+    Erc721InvalidOwner { owner: blood3.Address },
+    Erc721InvalidReceiver { receiver: blood3.Address },
+    Erc721InvalidSender { sender: blood3.Address },
+    Erc721NonexistentToken { token_id: uint.U256 },
+    FailedCall,
+    InsufficientBalance { balance: uint.U256, needed: uint.U256 },
+    Locked,
+    NotOnAllowlist,
+    OverWalletLimit,
+    OwnableInvalidOwner { owner: blood3.Address },
+    OwnableUnauthorizedAccount { account: blood3.Address },
+    PhaseClosed,
+    SoldOut,
+    WrongPrice,
+    ZeroQuantity,
+}
+
+fn take_reason(data: Vec<u8>) -> Reason fails { blood3.BadData } {
+    if data.len() < 4 { fail blood3.BadData {} }
+    let code = data[0..4].to_vec()
+    let rest = data[4..data.len()].to_vec()
+    if code == blood3.selector("ERC721IncorrectOwner(address,uint256,address)") {
+        let all = blood3.decode([.Address, .Uint { bits: 256 }, .Address], rest)?
+        let sender = blood3.as_address(all[0])?
+        let token_id = blood3.as_u256(all[1])?
+        let owner = blood3.as_address(all[2])?
+        return .Erc721IncorrectOwner { sender, token_id, owner }
+    }
+    if code == blood3.selector("ERC721InsufficientApproval(address,uint256)") {
+        let all = blood3.decode([.Address, .Uint { bits: 256 }], rest)?
+        let operator = blood3.as_address(all[0])?
+        let token_id = blood3.as_u256(all[1])?
+        return .Erc721InsufficientApproval { operator, token_id }
+    }
+    if code == blood3.selector("ERC721InvalidApprover(address)") {
+        let all = blood3.decode([.Address], rest)?
+        let approver = blood3.as_address(all[0])?
+        return .Erc721InvalidApprover { approver }
+    }
+    if code == blood3.selector("ERC721InvalidOperator(address)") {
+        let all = blood3.decode([.Address], rest)?
+        let operator = blood3.as_address(all[0])?
+        return .Erc721InvalidOperator { operator }
+    }
+    if code == blood3.selector("ERC721InvalidOwner(address)") {
+        let all = blood3.decode([.Address], rest)?
+        let owner = blood3.as_address(all[0])?
+        return .Erc721InvalidOwner { owner }
+    }
+    if code == blood3.selector("ERC721InvalidReceiver(address)") {
+        let all = blood3.decode([.Address], rest)?
+        let receiver = blood3.as_address(all[0])?
+        return .Erc721InvalidReceiver { receiver }
+    }
+    if code == blood3.selector("ERC721InvalidSender(address)") {
+        let all = blood3.decode([.Address], rest)?
+        let sender = blood3.as_address(all[0])?
+        return .Erc721InvalidSender { sender }
+    }
+    if code == blood3.selector("ERC721NonexistentToken(uint256)") {
+        let all = blood3.decode([.Uint { bits: 256 }], rest)?
+        let token_id = blood3.as_u256(all[0])?
+        return .Erc721NonexistentToken { token_id }
+    }
+    if code == blood3.selector("FailedCall()") {
+        return .FailedCall
+    }
+    if code == blood3.selector("InsufficientBalance(uint256,uint256)") {
+        let all = blood3.decode([.Uint { bits: 256 }, .Uint { bits: 256 }], rest)?
+        let balance = blood3.as_u256(all[0])?
+        let needed = blood3.as_u256(all[1])?
+        return .InsufficientBalance { balance, needed }
+    }
+    if code == blood3.selector("Locked()") {
+        return .Locked
+    }
+    if code == blood3.selector("NotOnAllowlist()") {
+        return .NotOnAllowlist
+    }
+    if code == blood3.selector("OverWalletLimit()") {
+        return .OverWalletLimit
+    }
+    if code == blood3.selector("OwnableInvalidOwner(address)") {
+        let all = blood3.decode([.Address], rest)?
+        let owner = blood3.as_address(all[0])?
+        return .OwnableInvalidOwner { owner }
+    }
+    if code == blood3.selector("OwnableUnauthorizedAccount(address)") {
+        let all = blood3.decode([.Address], rest)?
+        let account = blood3.as_address(all[0])?
+        return .OwnableUnauthorizedAccount { account }
+    }
+    if code == blood3.selector("PhaseClosed()") {
+        return .PhaseClosed
+    }
+    if code == blood3.selector("SoldOut()") {
+        return .SoldOut
+    }
+    if code == blood3.selector("WrongPrice()") {
+        return .WrongPrice
+    }
+    if code == blood3.selector("ZeroQuantity()") {
+        return .ZeroQuantity
+    }
+    fail blood3.BadData {}
+}
+
+/// Which of the contract's errors `data` is, if it's one of them.
+pub fn reason(data: Vec<u8>) -> Option<Reason> {
+    let out: Option<Reason> = try take_reason(data)
+    out
+}

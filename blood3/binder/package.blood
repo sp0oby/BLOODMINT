@@ -1,0 +1,2 @@
+/// The command that turns a contract's ABI into Blood.
+Package { name: "binder", deps: [Dep { name: "blood3.kit", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }] }

@@ -1,0 +1,68 @@
+/// The commands: check, build and serve.
+namespace bloodmint
+
+const USAGE: str = """
+BloodMint: an NFT mint page in Blood
+
+  blood run -- serve    build the page and open it at http://localhost:4173
+  blood run -- build    write the finished site to dist/
+  blood run -- check    look over drop.blood and allowlist.txt, and show the allowlist root
+"""
+
+fn allowlist() -> blood3.Allowlist needs { std.sys.Fs } fails { blood3.kit.Problem } {
+    match blood3.Allowlist.parse(blood3.kit.read_text("allowlist.txt")?) {
+        .Ok(list) => list,
+        .Err(line) => fail blood3.kit.Problem { msg: "allowlist.txt line $line isn't an address" },
+    }
+}
+
+fn check(d: Drop) needs { std.sys.Fs, std.sys.Stdio } fails { blood3.kit.Problem } {
+    if d.problem() is .Some(why) { fail blood3.kit.Problem { msg: "drop.blood: $why" } }
+    let list = allowlist()?
+    let where = if d.is_demo() { "demo, no real chain" } else { "${d.nft().at} on ${d.chain.name} (${d.chain.id})" }
+    std.sys.Stdio.eprintln("${d.name}\n  contract   $where\n  allowlist  ${list.members.len()} addresses\n  root       ${blood3.hex(list.root())}")
+    if !d.is_demo() && d.chain.rpc.contains("publicnode.com") { std.sys.Stdio.eprintln("  warning    that RPC is public and rate limited: use your own for a real mint") }
+}
+
+fn build(d: Drop) needs { std.sys.Fs, std.sys.Process } fails { blood3.kit.Problem } {
+    let inks: Vec<Ink> = []
+    let last = ""
+    let assets: Vec<blood3.kit.Asset> = [
+        blood3.kit.Asset { from: "allowlist.txt", to: "allowlist.txt" },
+    ]
+    for f in fonts() { assets.push(blood3.kit.Asset { from: "fonts/${f.file}", to: "fonts/${f.file}" }) }
+    for a in d.art {
+        let bytes = blood3.kit.read("art/$a")?
+        let paper = edge_color(bytes) ?? "#ffffff"
+        let panel = match d.color { "art" => strong_color(bytes, last) ?? paper.clone(), "paper" => paper.clone(), _ => d.color.clone() }
+        last = panel.clone()
+        inks.push(Ink { panel, paper })
+        assets.push(blood3.kit.Asset { from: "art/$a", to: "art/$a" })
+    }
+    blood3.kit.build(blood3.kit.Site {
+        entry: "bloodmint.open",
+        title: d.name.clone(), description: d.description.clone(), url: d.url.clone(),
+        icon: "art/${d.art[0]}", preview: "art/${d.art[0]}",
+        chain: d.chain.clone(),
+        body: blood3.first_view(Mint.new(), d.chain),
+        css: css(d.name, inks),
+        assets: move assets,
+    })?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, blood3.kit.Files } {
+        let args = std.os.args()
+        let verb = if args.len() == 1 { args[0] } else { "help" }
+        if verb != "check" && verb != "build" && verb != "serve" { std.sys.Stdio.eprintln(USAGE); return 2 }
+        try {
+            check(drop())?
+            if verb != "check" {
+                build(drop())?
+                std.sys.Stdio.eprintln("  built      dist/")
+            }
+            if verb == "serve" { blood3.kit.serve()? }
+            0
+        } catch { blood3.kit.Problem { msg } => { std.sys.Stdio.eprintln("bloodmint: $msg"); 1 } }
+    }
+}

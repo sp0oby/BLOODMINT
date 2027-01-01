@@ -1,0 +1,559 @@
+namespace blood3
+
+/// The network a page talks to.
+@derive(Eq, Show)
+pub struct Chain {
+    id: u64,
+    name: str,
+    /// Where reads go. Visitors can see it.
+    rpc: str,
+    /// Such as `https://etherscan.io`, or empty.
+    explorer: str = "",
+    /// The coin fees are paid in.
+    symbol: str = "ETH",
+}
+
+pub fn ethereum(rpc: str) -> Chain { Chain { id: 1, name: "Ethereum", rpc: rpc.clone(), explorer: "https://etherscan.io" } }
+pub fn sepolia(rpc: str) -> Chain { Chain { id: 11155111, name: "Sepolia", rpc: rpc.clone(), explorer: "https://sepolia.etherscan.io" } }
+
+/// A wallet the browser offers.
+@derive(Eq, Show)
+pub struct Wallet {
+    id: str,
+    name: str,
+    /// A `data:image/` address, or empty.
+    icon: str,
+}
+
+/// How the page's reads are going.
+@derive(Copy, Eq, Show)
+pub enum Reads {
+    /// At least one answer hasn't come yet.
+    Loading,
+    Ready,
+    /// The chain or a file couldn't be reached. `Link.retry` tries again.
+    Unreachable,
+    /// Something answered, but not the contract this page expects.
+    WrongContract,
+}
+
+/// The transaction the page is working on.
+@derive(Eq, Show)
+pub enum Tx {
+    None,
+    /// Trying it against the node, so one that would fail never reaches the wallet.
+    Checking,
+    /// Waiting for the person to confirm.
+    Signing,
+    /// Waiting for the network.
+    Sent { hash: str, ticks: u64 },
+    Done { hash: str, logs: Vec<Log> },
+}
+
+/// Why the last thing didn't work.
+@derive(Eq, Show)
+pub enum Failure {
+    /// The person said no.
+    Cancelled,
+    /// The wallet already has a request open.
+    WalletBusy,
+    /// Not enough coins for the value and the fee.
+    NotEnough,
+    /// The contract refused. Give `data` to the generated `reason` function.
+    Refused { data: Vec<u8> },
+    /// It was sent, and failed on the network.
+    FailedOnChain,
+    /// The account or network changed while it was being checked.
+    WalletChanged,
+    /// There's no account connected on the right network.
+    NotConnected,
+    /// An argument doesn't fit its Solidity type.
+    BadArguments,
+    Other,
+}
+
+enum Ask {
+    Slot { key: str },
+    Connect { epoch: u64 },
+    Chain { epoch: u64 },
+    Switch,
+    AddChain,
+    Rehearse { epoch: u64 },
+    Send,
+    Receipt,
+}
+
+struct Pending {
+    id: u64,
+    ask: Ask,
+}
+
+/// One remembered answer.
+struct Slot {
+    key: str,
+    via: str,
+    method: str,
+    params: str,
+    round: u64,
+    answer: Option<str>,
+    failed: bool,
+    odd: bool,
+    waiting: bool,
+}
+
+/// A page's connection to wallets and a chain. It asks for what the page uses, keeps the answers
+/// fresh, and never touches a key.
+pub struct Link {
+    chain: Chain,
+    offered: Vec<Wallet>,
+    /// Only the page's own pretend wallet is offered.
+    solo: bool,
+    chosen: str,
+    connecting: bool,
+    who: Option<Address>,
+    on_chain: Option<u64>,
+    epoch: u64,
+    round: u64,
+    ticks: u64,
+    slots: Vec<Slot>,
+    write: Option<Write>,
+    now: Tx,
+    problem: Option<Failure>,
+    next_id: u64,
+    pending: Vec<Pending>,
+    calls: Vec<Call>,
+}
+
+/// One request for the browser to carry out.
+@derive(Eq, Show)
+pub struct Call {
+    id: u64,
+    /// "wallet", "rpc" or "file".
+    via: str,
+    method: str,
+    /// JSON.
+    params: str,
+}
+
+/// How many ticks pass between refreshes.
+const REFRESH_EVERY: u64 = 3
+
+pub fn Link.new(chain: Chain) -> Link {
+    Link {
+        chain: chain.clone(), offered: [], solo: false, chosen: "", connecting: false, who: .None, on_chain: .None, epoch: 0, round: 0, ticks: 0,
+        slots: [], write: .None, now: .None, problem: .None, next_id: 1, pending: [], calls: [],
+    }
+}
+
+fn ask(mut l: Link, via: str, method: str, params: str, move why: Ask) {
+    let id = l.next_id
+    l.next_id += 1
+    l.pending.push(Pending { id, ask: move why })
+    l.calls.push(Call { id, via: via.clone(), method: method.clone(), params: params.clone() })
+}
+
+// Reading.
+
+/// The raw answer to a request, asked for the first time it's used and kept fresh after that.
+fn look(mut l: Link, via: str, method: str, params: str) -> Option<str> {
+    let key = "$method $params"
+    for i in 0..l.slots.len() {
+        if l.slots[i].key == key {
+            l.slots[i].round = l.round
+            return l.slots[i].answer.clone()
+        }
+    }
+    l.slots.push(Slot { key, via: via.clone(), method: method.clone(), params: params.clone(), round: l.round, answer: .None, failed: false, odd: false, waiting: false })
+    .None
+}
+
+fn mark_odd(mut l: Link, method: str, params: str) {
+    let key = "$method $params"
+    for i in 0..l.slots.len() { if l.slots[i].key == key { l.slots[i].odd = true } }
+}
+
+/// What the contract says, once it has answered. Call it wherever you need it: each question goes out once.
+pub fn Link.get<T: std.Storable>(mut l: Link, read: Read<T>) -> Option<T> {
+    let .Some(data) = read.data else { return .None }
+    let params = "[{\"to\":\"${read.to.lower()}\",\"data\":\"${hex(data)}\"},\"latest\"]"
+    let .Some(raw) = look(mut l, "rpc", "eth_call", params) else { return .None }
+    let answer = read.answer
+    let bytes = unhex(raw) ?? []
+    let out = answer(move bytes)
+    if out is .None { mark_odd(mut l, "eth_call", params) }
+    out
+}
+
+/// How much of the chain's coin an address holds, in wei.
+pub fn Link.balance(mut l: Link, of: Address) -> Option<uint.U256> {
+    let .Some(raw) = look(mut l, "rpc", "eth_getBalance", "[\"${of.lower()}\",\"latest\"]") else { return .None }
+    parse_quantity(raw)
+}
+
+/// A text file that's published next to the page.
+pub fn Link.file(mut l: Link, name: str) -> Option<str> { look(mut l, "file", name, "[]") }
+
+/// How everything the page has read so far is going.
+pub fn Link.reads(l: Link) -> Reads {
+    let loading = false
+    for s in l.slots {
+        if s.round != l.round { continue }
+        if s.odd { return .WrongContract }
+        if s.answer is .None { if s.failed { return .Unreachable }; loading = true }
+    }
+    if loading { .Loading } else { .Ready }
+}
+
+/// Ask everything again.
+pub fn Link.retry(mut l: Link) {
+    for i in 0..l.slots.len() {
+        l.slots[i].failed = false
+        l.slots[i].odd = false
+        if l.slots[i].answer is .Some(a) { if a == "0x" { l.slots[i].answer = .None } }
+    }
+    refresh(mut l)
+}
+
+fn ask_slot(mut l: Link, i: u64) {
+    if l.slots[i].waiting { return }
+    l.slots[i].waiting = true
+    let s = l.slots[i].clone()
+    ask(mut l, s.via, s.method, s.params, .Slot { key: s.key.clone() })
+}
+
+fn refresh(mut l: Link) {
+    for i in 0..l.slots.len() { if l.slots[i].via != "file" || l.slots[i].answer is .None { ask_slot(mut l, i) } }
+}
+
+// Wallets.
+
+/// The wallets this browser has.
+pub fn Link.wallets(l: Link) -> Vec<Wallet> { l.offered.clone() }
+
+/// Offer a pretend wallet instead of the real ones, for a demo. Answer for it in `Page.pretend`.
+pub fn Link.pretend_wallet(mut l: Link, name: str) {
+    if l.solo { return }
+    l.solo = true
+    l.offered = [Wallet { id: "pretend", name: name.clone(), icon: "" }]
+}
+
+/// The connected account.
+pub fn Link.account(l: Link) -> Option<Address> { l.who }
+
+/// Whether a wallet is being asked for its account.
+pub fn Link.is_connecting(l: Link) -> bool { l.connecting }
+
+/// Whether the wallet is on the page's network. `None` until it says.
+pub fn Link.on_right_chain(l: Link) -> Option<bool> { if l.on_chain is .Some(id) { .Some(id == l.chain.id) } else { .None } }
+
+fn join_wallet(mut l: Link, id: str, quiet: bool) {
+    let known = false
+    for w in l.offered { if w.id == id { known = true } }
+    if !known || l.who is .Some(_) || l.is_busy() { return }
+    l.chosen = id.clone()
+    l.connecting = !quiet
+    l.problem = .None
+    l.epoch += 1
+    let epoch = l.epoch
+    ask(mut l, "wallet", if quiet { "eth_accounts" } else { "eth_requestAccounts" }, "[]", .Connect { epoch })
+}
+
+/// Ask a wallet for its account. The wallet shows its own window.
+pub fn Link.connect(mut l: Link, wallet: str) { join_wallet(mut l, wallet, false) }
+
+/// Forget the account. Does nothing while a transaction is open.
+pub fn Link.disconnect(mut l: Link) { if !l.is_busy() { forget(mut l) } }
+
+fn forget(mut l: Link) {
+    l.who = .None
+    l.chosen = ""
+    l.on_chain = .None
+    l.connecting = false
+    l.epoch += 1
+}
+
+/// Ask the wallet to change to the page's network, adding it if the wallet doesn't know it.
+pub fn Link.switch_chain(mut l: Link) {
+    l.problem = .None
+    ask(mut l, "wallet", "wallet_switchEthereumChain", "[{\"chainId\":\"${quantity(uint.U256.from_u64(l.chain.id))}\"}]", .Switch)
+}
+
+fn ask_chain(mut l: Link) {
+    let epoch = l.epoch
+    ask(mut l, "wallet", "eth_chainId", "[]", .Chain { epoch })
+}
+
+fn take_account(mut l: Link, accounts: std.json.Value) {
+    l.connecting = false
+    let first: Option<Address> = .None
+    let at = accounts.at_view(0)
+    if at is .Some(v) { first = Address.parse(std.text.ascii_lower_str(v.as_str() ?? "")) }
+    let .Some(a) = first else { forget(mut l); return }
+    if l.who == .Some(a) { return }
+    l.who = .Some(a)
+    l.epoch += 1
+    ask_chain(mut l)
+}
+
+// Transactions.
+
+/// The transaction the page is working on.
+pub fn Link.tx(l: Link) -> Tx { l.now.clone() }
+
+/// Whether a transaction is open.
+pub fn Link.is_busy(l: Link) -> bool { match l.now { .None | .Done { .. } => false, _ => true } }
+
+/// Put a finished transaction away.
+pub fn Link.clear(mut l: Link) { if !l.is_busy() { l.now = .None; l.problem = .None; refresh(mut l) } }
+
+/// Why the last thing didn't work, until something new is tried.
+pub fn Link.failure(l: Link) -> Option<Failure> { l.problem.clone() }
+
+/// `failure` in words.
+pub fn Link.why(l: Link) -> str {
+    let .Some(f) = l.problem.clone() else { return "" }
+    match f {
+        .Cancelled => "You cancelled it in your wallet. Nothing was sent.",
+        .WalletBusy => "Your wallet already has a request open. Check its window.",
+        .NotEnough => "This wallet doesn't have enough ${l.chain.symbol} for the price plus the network fee.",
+        .Refused { data } => if said(data) is .Some(words) { "The contract said: $words" } else { "The contract refused this, so nothing was sent." },
+        .FailedOnChain => "It failed on the network. You only paid the network fee.",
+        .WalletChanged => "Your wallet changed. Check the details and try again.",
+        .NotConnected => "Connect a wallet on ${l.chain.name} first.",
+        .BadArguments => "One of the values is out of range.",
+        .Other => "That didn't go through. Try again.",
+    }
+}
+
+/// The explorer's page for a transaction or an address. Empty if the chain has no explorer.
+pub fn Chain.tx_page(c: Chain, hash: str) -> str { if c.explorer.is_empty() { "" } else { "${c.explorer}/tx/$hash" } }
+pub fn Chain.address_page(c: Chain, a: Address) -> str { if c.explorer.is_empty() { "" } else { "${c.explorer}/address/${a.text()}" } }
+
+/// The text of a plain `require(..., "text")`.
+fn said(data: Vec<u8>) -> Option<str> {
+    if data.len() < 4 || data[0..4] != selector("Error(string)") { return .None }
+    let all: Option<Vec<Value>> = try decode([.Text], data[4..data.len()])
+    let .Some(values) = all else { return .None }
+    let words: Option<str> = try as_text(values[0])
+    if words is .Some(w) { if w.len() <= 200 { return .Some(w.clone()) } }
+    .None
+}
+
+fn is_ready(l: Link) -> bool { l.who is .Some(_) && l.on_chain == .Some(l.chain.id) }
+
+/// Send a transaction: try it against the node first, then open the wallet, then wait for the network.
+/// Follow it with `tx` and `failure`. Does nothing if one is already open.
+pub fn Link.send(mut l: Link, w: Write) {
+    if l.is_busy() { return }
+    l.now = .None
+    l.problem = .None
+    if !is_ready(l) { l.problem = .Some(.NotConnected); return }
+    if w.data is .None { l.problem = .Some(.BadArguments); return }
+    l.write = .Some(w.clone())
+    l.now = .Checking
+    let epoch = l.epoch
+    let params = "[${order_form(l, false)},\"latest\"]"
+    ask(mut l, "rpc", "eth_call", params, .Rehearse { epoch })
+}
+
+fn order_form(l: Link, for_wallet: bool) -> str {
+    let (.Some(w), .Some(from)) = (l.write.clone(), l.who) else { return "{}" }
+    let chain = if for_wallet { ",\"chainId\":\"${quantity(uint.U256.from_u64(l.chain.id))}\"" } else { "" }
+    "{\"from\":\"${from.lower()}\",\"to\":\"${w.to.lower()}\",\"data\":\"${hex(w.data ?? [])}\",\"value\":\"${quantity(w.value)}\"$chain}"
+}
+
+fn give_up(mut l: Link, f: Failure) {
+    l.now = .None
+    l.write = .None
+    l.problem = .Some(f.clone())
+}
+
+// Answers.
+
+fn text_at(v: std.json.Value, key: str) -> str {
+    let f = v.get_view(key)
+    if f is .Some(x) { return x.as_str() ?? "" }
+    ""
+}
+
+fn explain(v: std.json.Value) -> Failure {
+    let code: i64 = 0
+    let c = v.get_view("code")
+    if c is .Some(x) { code = x.as_i64() ?? 0 }
+    if code == 4001 { return .Cancelled }
+    if code == -32002 { return .WalletBusy }
+    let message = std.text.ascii_lower_str(text_at(v, "message"))
+    let data = unhex(text_at(v, "data")) ?? []
+    if data.len() >= 4 || message.contains("revert") { return .Refused { data } }
+    if message.contains("insufficient funds") { return .NotEnough }
+    if message.contains("rejected") || message.contains("denied") { return .Cancelled }
+    .Other
+}
+
+fn logs_in(receipt: std.json.Value) -> Vec<Log> {
+    let out: Vec<Log> = []
+    let list = receipt.get_view("logs")
+    if list is .Some(all) {
+        for i in 0..all.len() {
+            let entry = all.at_view(i)
+            if entry is .Some(l) {
+                let .Some(address) = Address.parse(std.text.ascii_lower_str(text_at(l, "address"))) else { continue }
+                let topics: Vec<Vec<u8>> = []
+                let words = l.get_view("topics")
+                if words is .Some(t) {
+                    for k in 0..t.len() {
+                        let w = t.at_view(k)
+                        if w is .Some(x) { topics.push(unhex(x.as_str() ?? "") ?? []) }
+                    }
+                }
+                out.push(Log { address, topics, data: unhex(text_at(l, "data")) ?? [] })
+            }
+        }
+    }
+    out
+}
+
+/// An answer to one request. When `ok` is false, `v` holds code, message and data.
+fn answer(mut l: Link, id: u64, ok: bool, v: std.json.Value) {
+    let at: Option<u64> = .None
+    for i in 0..l.pending.len() { if l.pending[i].id == id { at = .Some(i) } }
+    let .Some(i) = at else { return }
+    let found: Option<Pending> = try l.pending.remove(i)
+    let .Some(p) = found else { return }
+    match p.ask {
+        .Slot { key } => for i in 0..l.slots.len() {
+            if l.slots[i].key != key { continue }
+            l.slots[i].waiting = false
+            // A failed refresh keeps the last good answer.
+            if !ok || v.as_str() is .None { l.slots[i].failed = true; return }
+            l.slots[i].failed = false
+            l.slots[i].odd = false
+            l.slots[i].answer = .Some(v.as_str() ?? "")
+        },
+        .Connect { epoch } => {
+            if epoch != l.epoch { return }
+            if ok { take_account(mut l, v) } else { forget(mut l); l.problem = .Some(explain(v)) }
+        },
+        .Chain { epoch } => {
+            if epoch != l.epoch || !ok { return }
+            if parse_quantity(v.as_str() ?? "") is .Some(n) { l.on_chain = .Some(n.to_u64_saturating()) }
+        },
+        .Switch => {
+            let message = std.text.ascii_lower_str(text_at(v, "message"))
+            let code = v.get_view("code")
+            let unknown = message.contains("4902") || message.contains("unrecognized chain")
+            if code is .Some(c) { if (c.as_i64() ?? 0) == 4902 { unknown = true } }
+            if ok { ask_chain(mut l) } else if unknown {
+                let params = add_form(l.chain)
+                ask(mut l, "wallet", "wallet_addEthereumChain", params, .AddChain)
+            } else { l.problem = .Some(explain(v)) }
+        },
+        .AddChain => if ok { ask_chain(mut l) } else { l.problem = .Some(explain(v)) },
+        .Rehearse { epoch } => {
+            if l.now != .Checking { return }
+            if ok && epoch == l.epoch && is_ready(l) {
+                l.now = .Signing
+                let params = "[${order_form(l, true)}]"
+                ask(mut l, "wallet", "eth_sendTransaction", params, .Send)
+            } else {
+                give_up(mut l, if ok { .WalletChanged } else { explain(v) })
+                refresh(mut l)
+            }
+        },
+        .Send => {
+            let hash = std.text.ascii_lower_str(v.as_str() ?? "")
+            if ok && hash.len() == 66 && unhex(hash) is .Some(_) { l.now = .Sent { hash, ticks: 0 } } else { give_up(mut l, explain(v)) }
+        },
+        .Receipt => {
+            let .Sent { hash, .. } = l.now.clone() else { return }
+            if !ok || v.is_null() { return }
+            if text_at(v, "status") == "0x1" {
+                l.now = .Done { hash, logs: logs_in(v) }
+                l.write = .None
+            } else { give_up(mut l, .FailedOnChain) }
+            refresh(mut l)
+        },
+    }
+}
+
+fn add_form(c: Chain) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    w.begin_object()
+    w.key("chainId"); w.str(quantity(uint.U256.from_u64(c.id)))
+    w.key("chainName"); w.str(c.name)
+    w.key("nativeCurrency"); w.begin_object()
+    w.key("name"); w.str(c.symbol)
+    w.key("symbol"); w.str(c.symbol)
+    w.key("decimals"); w.u64(18)
+    w.end_object()
+    w.key("rpcUrls"); w.begin_array(); w.str(c.rpc); w.end_array()
+    if !c.explorer.is_empty() { w.key("blockExplorerUrls"); w.begin_array(); w.str(c.explorer); w.end_array() }
+    w.end_object()
+    w.end_array()
+    std.json.Writer.finish(move w)
+}
+
+fn tick(mut l: Link) {
+    l.ticks += 1
+    if l.now is .Sent { .. } {
+        let .Sent { hash, ticks } = l.now.clone() else { return }
+        l.now = .Sent { hash: hash.clone(), ticks: ticks + 1 }
+        for p in l.pending { if p.ask is .Receipt { return } }
+        ask(mut l, "rpc", "eth_getTransactionReceipt", "[\"$hash\"]", .Receipt)
+    } else if l.ticks % REFRESH_EVERY == 0 { refresh(mut l) }
+}
+
+/// Ask for what this round of the page used for the first time, and drop what it no longer uses.
+fn settle(mut l: Link) {
+    let kept: Vec<Slot> = []
+    for s in l.slots { if s.round == l.round || s.waiting { kept.push(s.clone()) } }
+    l.slots = move kept
+    for i in 0..l.slots.len() {
+        let s = l.slots[i].clone()
+        if s.round == l.round && s.answer is .None && !s.failed && !s.waiting { ask_slot(mut l, i) }
+    }
+}
+
+/// Take in one message from the browser. Returns false if it was meant for the page itself.
+fn take(mut l: Link, msg: std.json.Value) -> bool {
+    match text_at(msg, "kind") {
+        "start" => {},
+        "tick" => tick(mut l),
+        "wallet" => {
+            if l.solo { return true }
+            let id = text_at(msg, "id")
+            for w in l.offered { if w.id == id { return true } }
+            let icon = text_at(msg, "icon")
+            if !id.is_empty() { l.offered.push(Wallet { id, name: text_at(msg, "name"), icon: if icon.starts_with("data:image/") { icon } else { "" } }) }
+        },
+        "resume" => { let id = text_at(msg, "id"); join_wallet(mut l, id, true) },
+        "accounts" => if l.chosen == text_at(msg, "id") {
+            let list = msg.get_view("accounts")
+            if list is .Some(a) { take_account(mut l, a) }
+        },
+        "chain" => if l.chosen == text_at(msg, "id") {
+            if parse_quantity(text_at(msg, "chain")) is .Some(n) { l.on_chain = .Some(n.to_u64_saturating()); if l.now == .Checking { l.epoch += 1 } }
+        },
+        "replies" => {
+            let list = msg.get_view("replies")
+            if list is .Some(all) {
+                for i in 0..all.len() {
+                    let one = all.at_view(i)
+                    if one is .Some(r) {
+                        let id: u64 = 0
+                        let n = r.get_view("id")
+                        if n is .Some(x) { let k = x.as_i64() ?? 0; if k > 0 { id = k.to_u64() } }
+                        let good = r.get_view("result")
+                        if good is .Some(v) { answer(mut l, id, true, v) } else {
+                            let bad = r.get_view("error")
+                            if bad is .Some(v) { answer(mut l, id, false, v) }
+                        }
+                    }
+                }
+            }
+        },
+        _ => return false,
+    }
+    true
+}

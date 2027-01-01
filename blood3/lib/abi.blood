@@ -1,0 +1,296 @@
+namespace blood3
+
+/// A Solidity type.
+@derive(Eq, Show)
+pub enum Kind {
+    Uint { bits: u64 },
+    Int { bits: u64 },
+    Address,
+    Bool,
+    Fixed { size: u64 },
+    Bytes,
+    Text,
+    /// `of[]`
+    List { of: Vec<Kind> },
+    /// `of[n]`
+    Array { of: Vec<Kind>, n: u64 },
+    Tuple { of: Vec<Kind> },
+}
+
+/// A Solidity value. Signed numbers are held in two's complement.
+@derive(Eq, Show)
+pub enum Value {
+    Number { v: uint.U256 },
+    Address { v: Address },
+    Bool { v: bool },
+    /// `bytes`, `bytesN` and `string`.
+    Bytes { v: Vec<u8> },
+    /// Lists, arrays and tuples.
+    Many { v: Vec<Value> },
+}
+
+/// The data doesn't have the shape the type says.
+@derive(Eq, Show)
+pub struct BadData {}
+
+/// Nothing real nests deeper or comes longer; hostile data might.
+const MAX_ITEMS: u64 = 100_000
+
+pub fn Kind.is_dynamic(k: Kind) -> bool {
+    match k {
+        .Bytes | .Text | .List { .. } => true,
+        .Array { of, n } => n > 0 && of[0].is_dynamic(),
+        .Tuple { of } => {
+            for x in of { if x.is_dynamic() { return true } }
+            false
+        },
+        _ => false,
+    }
+}
+
+/// How many bytes the type takes in place.
+fn head_size(k: Kind) -> u64 {
+    if k.is_dynamic() { return 32 }
+    match k {
+        .Array { of, n } => head_size(of[0]) * n,
+        .Tuple { of } => {
+            let sum: u64 = 0
+            for x in of { sum += head_size(x) }
+            sum
+        },
+        _ => 32,
+    }
+}
+
+/// The name Solidity uses in signatures, such as `uint256` or `(address,bool)[]`.
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Uint { bits } => "uint$bits",
+        .Int { bits } => "int$bits",
+        .Address => "address",
+        .Bool => "bool",
+        .Fixed { size } => "bytes$size",
+        .Bytes => "bytes",
+        .Text => "string",
+        .List { of } => "${of[0].name()}[]",
+        .Array { of, n } => "${of[0].name()}[$n]",
+        .Tuple { of } => {
+            let names: Vec<str> = []
+            for x in of { names.push(x.name()) }
+            "(${std.text.join(names, ",")})"
+        },
+    }
+}
+
+fn put_word(mut out: Vec<u8>, x: uint.U256) { out.push_bytes(x.to_be_bytes()) }
+
+fn repeat(of: Vec<Kind>, n: u64) -> Vec<Kind> {
+    let out: Vec<Kind> = []
+    for _ in 0..n { out.push(of[0].clone()) }
+    out
+}
+
+/// Every bit above the type's own must repeat its sign.
+fn fits_signed(x: uint.U256, bits: u64) -> bool {
+    let sign = x.bit(bits - 1)
+    for i in bits..256u64 { if x.bit(i) != sign { return false } }
+    true
+}
+
+fn encode_one(k: Kind, v: Value, mut out: Vec<u8>) fails { BadData } {
+    match v {
+        .Number { v: x } => {
+            match k {
+                .Uint { bits } => if x.bit_len() > bits { fail BadData {} },
+                .Int { bits } => if !fits_signed(x, bits) { fail BadData {} },
+                _ => fail BadData {},
+            }
+            put_word(mut out, x)
+        },
+        .Address { v: a } => {
+            if k != .Address { fail BadData {} }
+            for _ in 0..12u64 { out.push(0) }
+            out.push_bytes(a.bytes)
+        },
+        .Bool { v: b } => {
+            if k != .Bool { fail BadData {} }
+            put_word(mut out, if b { uint.U256.from_u64(1) } else { uint.U256.ZERO })
+        },
+        .Bytes { v: raw } => {
+            match k {
+                .Fixed { size } => if raw.len() != size { fail BadData {} },
+                .Bytes | .Text => put_word(mut out, uint.U256.from_u64(raw.len())),
+                _ => fail BadData {},
+            }
+            out.push_bytes(raw)
+            while out.len() % 32 != 0 { out.push(0) }
+        },
+        .Many { v: items } => match k {
+            .Tuple { of } => encode_all(of, items, mut out)?,
+            .Array { of, n } => {
+                if items.len() != n { fail BadData {} }
+                encode_all(repeat(of, n), items, mut out)?
+            },
+            .List { of } => {
+                put_word(mut out, uint.U256.from_u64(items.len()))
+                encode_all(repeat(of, items.len()), items, mut out)?
+            },
+            _ => fail BadData {},
+        },
+    }
+}
+
+fn encode_all(kinds: Vec<Kind>, values: Vec<Value>, mut out: Vec<u8>) fails { BadData } {
+    if kinds.len() != values.len() { fail BadData {} }
+    let heads: u64 = 0
+    for k in kinds { heads += head_size(k) }
+    let tail: Vec<u8> = []
+    for i in 0..kinds.len() {
+        if kinds[i].is_dynamic() {
+            put_word(mut out, uint.U256.from_u64(heads + tail.len()))
+            // Each part is a whole number of words, so it can be built on its own.
+            let part: Vec<u8> = []
+            encode_one(kinds[i], values[i], mut part)?
+            tail.push_bytes(part)
+        } else {
+            let part: Vec<u8> = []
+            encode_one(kinds[i], values[i], mut part)?
+            out.push_bytes(part)
+        }
+    }
+    out.push_bytes(tail)
+}
+
+/// `abi.encode(values)`.
+pub fn encode(kinds: Vec<Kind>, values: Vec<Value>) -> Vec<u8> fails { BadData } {
+    let out: Vec<u8> = []
+    encode_all(kinds, values, mut out)?
+    out
+}
+
+fn word_at(data: [u8], at: u64) -> uint.U256 fails { BadData } {
+    if at > data.len() || data.len() - at < 32 { fail BadData {} }
+    let w: Option<uint.U256> = try uint.U256.from_be_slice(data[at..at + 32])
+    w ?? fail BadData {}
+}
+
+fn size_at(data: [u8], at: u64) -> u64 fails { BadData } {
+    let n = word_at(data, at)?.to_u64_saturating()
+    if n > data.len() { fail BadData {} }
+    n
+}
+
+fn decode_one(k: Kind, data: [u8], at: u64, mut budget: u64) -> Value fails { BadData } {
+    if budget == 0 { fail BadData {} }
+    budget -= 1
+    match k {
+        .Uint { bits } => {
+            let x = word_at(data, at)?
+            if x.bit_len() > bits { fail BadData {} }
+            .Number { v: x }
+        },
+        .Int { bits } => {
+            let x = word_at(data, at)?
+            if !fits_signed(x, bits) { fail BadData {} }
+            .Number { v: x }
+        },
+        .Address => {
+            if word_at(data, at)?.bit_len() > 160 { fail BadData {} }
+            .Address { v: Address.from_bytes(data[at + 12..at + 32]) ?? ZERO_ADDRESS }
+        },
+        .Bool => {
+            let x = word_at(data, at)?
+            if x.bit_len() > 1 { fail BadData {} }
+            .Bool { v: !x.is_zero() }
+        },
+        .Fixed { size } => {
+            let _ = word_at(data, at)?
+            for i in at + size..at + 32 { if data[i] != 0 { fail BadData {} } }
+            .Bytes { v: data[at..at + size].to_vec() }
+        },
+        .Bytes | .Text => {
+            let n = size_at(data, at)?
+            if data.len() - at - 32 < n { fail BadData {} }
+            .Bytes { v: data[at + 32..at + 32 + n].to_vec() }
+        },
+        .Tuple { of } => .Many { v: decode_all(of, data, at, mut budget)? },
+        .Array { of, n } => {
+            if n > MAX_ITEMS { fail BadData {} }
+            .Many { v: decode_all(repeat(of, n), data, at, mut budget)? }
+        },
+        .List { of } => {
+            let n = size_at(data, at)?
+            if n > budget { fail BadData {} }
+            .Many { v: decode_all(repeat(of, n), data, at + 32, mut budget)? }
+        },
+    }
+}
+
+fn decode_all(kinds: Vec<Kind>, data: [u8], base: u64, mut budget: u64) -> Vec<Value> fails { BadData } {
+    let out: Vec<Value> = []
+    let at = base
+    for k in kinds {
+        if k.is_dynamic() {
+            let from = base + size_at(data, at)?
+            out.push(decode_one(k, data, from, mut budget)?)
+        } else { out.push(decode_one(k, data, at, mut budget)?) }
+        at += head_size(k)
+    }
+    out
+}
+
+/// `abi.decode(data, (kinds))`. Refuses dirty padding, bad offsets and oversized lists.
+pub fn decode(kinds: Vec<Kind>, data: [u8]) -> Vec<Value> fails { BadData } {
+    let budget = MAX_ITEMS
+    decode_all(kinds, data, 0, mut budget)?
+}
+
+/// The first four bytes of a signature's hash.
+pub fn selector(signature: str) -> Vec<u8> {
+    let h = std.crypto.keccak256(std.bytes.of_str(signature))
+    h[0..4].to_vec()
+}
+
+/// A signed 256-bit number, in two's complement.
+@derive(Copy, Eq)
+pub struct Signed { raw: uint.U256 }
+
+pub fn Signed.is_negative(s: Signed) -> bool { s.raw.bit(255) }
+
+/// The distance from zero.
+pub fn Signed.size(s: Signed) -> uint.U256 { if s.is_negative() { uint.U256.ZERO.wrapping_sub(s.raw) } else { s.raw } }
+
+pub fn Signed.from_i64(n: i64) -> Signed {
+    if n >= 0 { return Signed { raw: uint.U256.from_u64(n.to_u64()) } }
+    let size = (-(n + 1)).to_u64()
+    Signed { raw: uint.U256.ZERO.wrapping_sub(uint.U256.from_u64(size)).wrapping_sub(uint.U256.from_u64(1)) }
+}
+
+impl std.Show for Signed {
+    fn show(x: Signed, mut s: str) {
+        if x.is_negative() { s.push("-") }
+        s.push("${x.size()}")
+    }
+}
+
+// What generated contracts use to turn values into Blood types and back.
+
+pub fn as_u256(v: Value) -> uint.U256 fails { BadData } { if v is .Number { v: x } { return x }; fail BadData {} }
+pub fn as_signed(v: Value) -> Signed fails { BadData } { if v is .Number { v: x } { return Signed { raw: x } }; fail BadData {} }
+pub fn as_address(v: Value) -> Address fails { BadData } { if v is .Address { v: a } { return a }; fail BadData {} }
+pub fn as_bool(v: Value) -> bool fails { BadData } { if v is .Bool { v: b } { return b }; fail BadData {} }
+pub fn as_bytes(v: Value) -> Vec<u8> fails { BadData } { if v is .Bytes { v: b } { return b.clone() }; fail BadData {} }
+pub fn as_many(v: Value) -> Vec<Value> fails { BadData } { if v is .Many { v: m } { return m.clone() }; fail BadData {} }
+
+pub fn as_u64(v: Value) -> u64 fails { BadData } {
+    let n: Option<u64> = try as_u256(v)?.to_u64_checked()
+    n ?? fail BadData {}
+}
+
+pub fn as_text(v: Value) -> str fails { BadData } {
+    let s: Option<str> = try std.text.from_utf8(as_bytes(v)?)
+    s ?? fail BadData {}
+}
+
+pub fn of_u64(n: u64) -> Value { .Number { v: uint.U256.from_u64(n) } }
+pub fn of_text(s: str) -> Value { .Bytes { v: std.bytes.of_str(s) } }

@@ -1,0 +1,1 @@
+# One address per line. Put the root from `blood run -- check` in your contract.

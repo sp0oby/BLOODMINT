@@ -1,0 +1,130 @@
+namespace blood3
+
+/// The `0x` form of `bytes`.
+pub fn hex(bytes: [u8]) -> str { "0x${std.enc.hex_str(bytes)}" }
+
+/// The bytes of a `0x` string, or `None` if it isn't one.
+pub fn unhex(s: str) -> Option<Vec<u8>> {
+    if !s.starts_with("0x") || s.len() % 2 != 0 { return .None }
+    let out: Option<Vec<u8>> = try std.enc.hex_decode_vec(s[2..s.len()])
+    out
+}
+
+/// A JSON-RPC quantity such as `0x1a`.
+pub fn parse_quantity(s: str) -> Option<uint.U256> {
+    if !s.starts_with("0x") || s.len() < 3 || s.len() > 66 { return .None }
+    let out: Option<uint.U256> = try uint.U256.parse_radix(s[2..s.len()], 16)
+    out
+}
+
+/// `x` as a JSON-RPC quantity: no leading zeros.
+pub fn quantity(x: uint.U256) -> str {
+    let digits = x.to_hex_bytes()
+    let from: u64 = 0
+    while from < 63 && digits[from] == '0' { from += 1 }
+    let out = "0x"
+    for i in from..64u64 { out.push_byte(digits[i]) }
+    out
+}
+
+/// A 20-byte account or contract address. It prints with its EIP-55 checksum.
+@derive(Copy, Eq, Hash)
+pub struct Address {
+    bytes: [u8; 20],
+}
+
+pub const ZERO_ADDRESS: Address = Address { bytes: [0u8; 20] }
+
+/// Read an address. Mixed case must carry a valid checksum, which catches typos.
+pub fn Address.parse(s: str) -> Option<Address> {
+    let low = std.text.ascii_lower_str(s)
+    if s.len() != 42 { return .None }
+    let .Some(raw) = unhex(low) else { return .None }
+    let .Some(a) = Address.from_bytes(raw) else { return .None }
+    let body = s[2..42].clone()
+    let mixed = body != std.text.ascii_lower_str(body) && body != std.text.ascii_upper_str(body)
+    if mixed && a.text() != s { return .None }
+    .Some(a)
+}
+
+pub fn Address.from_bytes(raw: [u8]) -> Option<Address> {
+    if raw.len() != 20 { return .None }
+    let bytes: [u8; 20] = [0u8; 20]
+    for i in 0..20u64 { bytes[i] = raw[i] }
+    .Some(Address { bytes })
+}
+
+/// The lowercase form, as JSON-RPC uses it.
+pub fn Address.lower(a: Address) -> str { hex(a.bytes) }
+
+/// The checksummed form, for people.
+pub fn Address.text(a: Address) -> str {
+    let body = std.enc.hex_str(a.bytes)
+    let digest = std.crypto.keccak256(std.bytes.of_str(body))
+    let out = "0x"
+    for i in 0..40u64 {
+        let b = body.byte(i)
+        let nibble = if i % 2 == 0 { digest[i / 2] >> 4 } else { digest[i / 2] & 15 }
+        out.push_byte(if b >= 'a' && nibble >= 8 { b - 32 } else { b })
+    }
+    out
+}
+
+/// `0x7099...79C8`
+pub fn Address.short(a: Address) -> str {
+    let t = a.text()
+    "${t[0..6]}...${t[38..42]}"
+}
+
+impl std.Show for Address {
+    fn show(a: Address, mut s: str) { s.push(a.text()) }
+}
+
+/// Thousands separators: `12,345`.
+pub fn grouped(x: uint.U256) -> str {
+    let digits = "$x"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push_byte(digits.byte(i))
+    }
+    out
+}
+
+/// An amount with `decimals` places and no trailing zeros. It never rounds.
+pub fn format_units(x: uint.U256, decimals: u64) -> str {
+    let digits = "$x"
+    while digits.len() <= decimals { digits = "0$digits" }
+    let point = digits.len() - decimals
+    let end = digits.len()
+    while end > point && digits.byte(end - 1) == '0' { end -= 1 }
+    if end == point { return digits[0..point].clone() }
+    "${digits[0..point]}.${digits[point..end]}"
+}
+
+/// Wei as whole coins.
+pub fn format_ether(wei: uint.U256) -> str { format_units(wei, 18) }
+
+/// The exact amount in `s`, such as `"0.05"`. `None` if it isn't a plain number or has too many places.
+pub fn parse_units(s: str, decimals: u64) -> Option<uint.U256> {
+    let digits = ""
+    let places: Option<u64> = .None
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '.' {
+            if places is .Some(_) { return .None }
+            places = .Some(0)
+            continue
+        }
+        if b < '0' || b > '9' { return .None }
+        digits.push_byte(b)
+        if places is .Some(n) { places = .Some(n + 1) }
+    }
+    let n = places ?? 0
+    if digits.is_empty() || n > decimals || places == .Some(0) { return .None }
+    for _ in n..decimals { digits.push("0") }
+    let out: Option<uint.U256> = try uint.U256.parse_dec(digits)
+    out
+}
+
+pub fn parse_ether(s: str) -> Option<uint.U256> { parse_units(s, 18) }

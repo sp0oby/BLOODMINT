@@ -1,0 +1,128 @@
+/// The tools around a Blood3 page: make typed contracts, build the site, serve it.
+namespace blood3.kit
+
+/// Something wrong with the setup, in words the person can act on.
+@derive(Eq, Show)
+pub struct Problem { msg: str }
+
+/// A file to publish next to the page.
+@derive(Eq, Show)
+pub struct Asset {
+    from: str,
+    /// Its name in the site, such as `art/1.png`.
+    to: str,
+}
+
+/// Everything that makes up a finished site.
+pub struct Site {
+    /// The `blood3_open` export, such as `tip.open`.
+    entry: str,
+    title: str,
+    description: str = "",
+    /// Where the site will live. Link previews need it.
+    url: str = "",
+    /// Asset names for the tab icon and link previews.
+    icon: str = "",
+    preview: str = "",
+    chain: blood3.Chain,
+    /// From `blood3.first_view`, so the page shows before its code has loaded.
+    body: html.Html,
+    css: str,
+    assets: Vec<Asset> = [],
+}
+
+/// The scheme and host of a web address.
+fn origin(address: str) -> str {
+    let from: u64 = if address.starts_with("https://") { 8 } else { 7 }
+    for i in from..address.len() { if address.byte(i) == '/' || address.byte(i) == '?' { return address[0..i].clone() } }
+    address.clone()
+}
+
+/// Whether `s` is a full address a page can safely point at: https, or this computer.
+pub fn is_web_address(s: str) -> bool {
+    let here = s.starts_with("http://localhost:") || s.starts_with("http://127.0.0.1:")
+    for odd in ["\"", "'", " ", "<", ">", ";", ","] { if s.contains(odd) { return false } }
+    s.starts_with("https://") && s.len() > 8 || here
+}
+
+/// The finished HTML file. The browser itself stops the page from contacting anything but the RPC.
+pub fn document(s: Site) -> str {
+    let reach = if s.chain.rpc.is_empty() { "" } else { " ${origin(s.chain.rpc)}" }
+    let policy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'$reach; img-src 'self' data:; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'"
+    let icon = html.when(!s.icon.is_empty(), { => html"<link rel='icon' href='${s.icon}'>" })
+    let share = html.when(!s.url.is_empty(), { => html"<meta property='og:url' content='${s.url}'><meta property='og:image' content='${s.url}/${s.preview}'><meta name='twitter:card' content='summary_large_image'>" })
+    let page = html"""
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="$policy">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${s.title}</title>
+<meta name="description" content="${s.description}">
+<meta property="og:title" content="${s.title}">
+<meta property="og:description" content="${s.description}">
+$icon$share
+<link rel="stylesheet" href="style.css">
+<script type="module" src="host.js"></script>
+</head>
+<body><div id="page" data-rpc="${s.chain.rpc}">${s.body}</div><noscript>This page needs JavaScript to talk to your wallet.</noscript></body>
+</html>
+"""
+    page.into_str()
+}
+
+pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Problem { msg: "can't read \"$path\". Run this in the project folder" } }
+}
+
+pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail Problem { msg: "can't read \"$path\". Run this in the project folder" },
+        std.Malformed { .. } => fail Problem { msg: "\"$path\" isn't UTF-8 text" },
+    }
+}
+
+/// Readable by everyone, so a web server can serve it. Blood's own `Fs.write` makes private files.
+fn write_public(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir: Option<str> = try std.path.parent(path)
+    if dir is .Some(d) { if !d.is_empty() { std.sys.Fs.make_dir_all(d)? } }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o644)?
+    defer { std.sys.Fs.close(move fd) ?? () }
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Problem } {
+    write_public(path, bytes) catch { std.sys.IoError { .. } => fail Problem { msg: "can't write \"$path\"" } }
+}
+
+/// Compile the page to WebAssembly.
+fn compile(entry: str) needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command("blood")
+    for a in ["build", entry.clone(), "--opt", "z", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", "dist/page.wasm"] { std.sys.arg(mut cmd, a) }
+    let done = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => fail Problem { msg: "can't run \"blood\". Is it on your PATH?" },
+    }
+    if !(done.status is .Code(0)) { fail Problem { msg: "the page didn't compile. It needs Clang and wasm-ld (LLVM's lld).\n${done.stderr}" } }
+}
+
+/// Write the whole site to `dist/`, replacing what was there.
+pub fn build(s: Site) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    if !s.chain.rpc.is_empty() && !is_web_address(s.chain.rpc) { fail Problem { msg: "the RPC \"${s.chain.rpc}\" must be a full https:// address" } }
+    try {
+        if std.sys.Fs.exists("dist")? { std.sys.Fs.remove_tree("dist")? }
+        std.sys.Fs.make_dir_all("dist")?
+    } catch { std.sys.IoError { .. } => fail Problem { msg: "can't create the folder \"dist\"" } }
+    compile(s.entry)?
+    for a in s.assets { save("dist/${a.to}", read(a.from)?)? }
+    save("dist/index.html", std.bytes.of_str(document(s)))?
+    save("dist/style.css", std.bytes.of_str(s.css))?
+    save("dist/host.js", std.bytes.of_str(HOST_JS))?
+}
+
+/// Turn a contract's ABI into a Blood file.
+pub fn bind_file(abi: str, namespace_name: str, out: str) needs { std.sys.Fs } fails { Problem } {
+    let json = read_text(abi)?
+    let code = blood3.bind(json, namespace_name, std.path.file_name(abi) ?? abi) catch { blood3.CannotBind { why } => fail Problem { msg: why } }
+    save(out, std.bytes.of_str(code))?
+}

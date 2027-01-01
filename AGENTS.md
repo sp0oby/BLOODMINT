@@ -1,0 +1,48 @@
+# Working on this mint page
+
+This is an NFT mint page written in Blood, forked from BloodMint. The person you're helping wants it to look like their own collection. It handles real money once it's live, so change how it looks freely and how it mints carefully.
+
+## Before you start
+
+1. Load the language first: read `~/.blood/toolchains/*/share/skill/SKILL.md`. Blood is new, so don't guess its syntax.
+2. Read `drop.blood`, `look.blood` and `page.blood`. They're short.
+3. Look at every image in `art/`. The page should come from the art: its colors, its mood, its period.
+4. Ask for anything you can't see: the name, one or two sentences about the drop, links, and the contract address.
+
+## Where things are
+
+| To change | Edit |
+| --- | --- |
+| Name, words, links, chain, contract, which art shows, panel color | `drop.blood` |
+| Fonts, text size, corners, gaps, which side the art is on, all CSS | `look.blood` |
+| What's on the page, its order, button text, messages | `view`, `button` and `help` in `page.blood` |
+| The contract's functions | Generated. Run `binder.main`, don't edit `nft/nft.blood` |
+| The library | Leave `blood3/` alone |
+
+## Rules that keep it working
+
+- Keep every `data-on`, `data-key` and `data-forget` in `page.blood`. They connect the buttons to the code.
+- Keep the class names, or change them in both `look.blood` and `page.blood`.
+- Keep the price on or next to the mint button, and keep the `.note` line. People need to see what they pay and why something failed.
+- Use `--panel` and `--ink` for color. They're picked from the art, and `--ink` is always readable on `--panel`.
+- No `style="..."` attributes, no scripts, and no fonts or images from other sites. The page's security policy blocks them. Put styles in `look.blood`, fonts in `fonts/` and images in `art/`.
+- In HTML, `html"..."` escapes what you put in it. Don't use `raw_trusted`.
+- Don't put secrets in any file. Everything here ends up public, the RPC address included.
+- Never deploy a contract, send a transaction or change `contract` to a live address unless the person asks for exactly that.
+
+## Design
+
+- Start from this collection, not from what mint pages usually look like.
+- Let the art be the loudest thing. One bold choice besides it is plenty.
+- Skip the usual filler: gradient glows, glass cards, floating shapes, tiny capital labels, countdowns, and roadmaps nobody asked for.
+- Write short, plain sentences. Don't invent numbers, partners or promises.
+
+## Check your work
+
+```sh
+blood check
+blood test
+blood run -- serve     # then look at http://localhost:4173
+```
+
+Look at it on a wide window and at phone width. Click a piece, press the arrow keys and Escape, connect the demo wallet, and mint. Restart `serve` to see a change.

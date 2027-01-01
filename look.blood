@@ -1,0 +1,123 @@
+/// How the page looks: an uncut sheet of your art, and a panel that takes its color from the piece you pick.
+namespace bloodmint
+
+// The quick changes. Sizes and colors are plain CSS values.
+
+/// The name of the drop.
+const NAME_FONT: str = "\"Special Gothic Expanded One\", \"Arial Black\", sans-serif"
+/// Everything else.
+const TEXT_FONT: str = "\"Special Gothic\", Arial, sans-serif"
+const TEXT_SIZE: str = "20px"
+/// Round the buttons with "8px", or "99px" for pills.
+const CORNERS: str = "0"
+/// The space around the words.
+const EDGE: str = "28px"
+/// The gap between pieces on the sheet.
+const GAP: str = "0"
+/// "right" or "left" of the words. On a phone the art always comes first.
+const SHEET_SIDE: str = "right"
+/// Pieces per row. Zero picks the squarest sheet.
+const COLUMNS: u64 = 0
+
+struct Font { family: str, file: str }
+
+/// The fonts in fonts/ that the page loads. To use another, add its .woff2 file there and a line here.
+fn fonts() -> Vec<Font> {
+    [
+        Font { family: "Special Gothic Expanded One", file: "special-gothic-expanded.woff2" },
+        Font { family: "Special Gothic", file: "special-gothic.woff2" },
+    ]
+}
+
+/// One piece's colors: `panel` is its strongest, `paper` is the one around its edge.
+struct Ink { panel: str, paper: str }
+
+/// How many columns the sheet has.
+fn columns(pieces: u64) -> u64 {
+    if COLUMNS > 0 { return std.num.min(COLUMNS, pieces) }
+    let n: u64 = 1
+    while n * n < pieces { n += 1 }
+    n
+}
+
+/// The name's size, as a share of the panel: as big as its longest word allows.
+fn name_size(name: str) -> u64 {
+    let longest: u64 = 1
+    for word in name.split(" ") { longest = std.num.max(longest, word.len()) }
+    std.num.min(16, 104 / longest)
+}
+
+fn css(name: str, inks: Vec<Ink>) -> str {
+    let cols = columns(inks.len())
+    let rows = (inks.len() + cols - 1) / cols
+    let out = ""
+    for f in fonts() { out.push("@font-face { font-family: \"${f.family}\"; src: url(fonts/${f.file}) format(\"woff2\"); font-weight: 100 900; font-display: swap; }\n") }
+    out.push("""
+* { box-sizing: border-box; margin: 0; padding: 0; }
+[hidden] { display: none !important; }
+ul, ol { list-style: none; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+button:disabled { cursor: default; }
+:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
+
+body { background: var(--panel, #fff); color: var(--ink, #000); font: 450 $TEXT_SIZE/1.35 $TEXT_FONT; font-variant-numeric: tabular-nums; transition: background .25s, color .25s; }
+main { display: flex; min-height: 100dvh; }
+
+/* The words. */
+.panel { flex: 1; min-width: 360px; container-type: inline-size; }
+.words { display: flex; flex-direction: column; justify-content: space-between; gap: $EDGE; min-height: 100dvh; padding: $EDGE; }
+h1 { margin: -.12em 0 .3em -.04em; font: 400 ${name_size(name)}cqi/.95 $NAME_FONT; letter-spacing: -.02em; text-wrap: balance; overflow-wrap: anywhere; }
+header p { max-width: 30em; }
+header p + p { margin-top: .6em; }
+
+.facts p { min-height: 1.35em; }
+.bar { height: 8px; margin: 8px 0 12px; background: color-mix(in srgb, currentColor 22%, transparent); }
+.bar rect { fill: currentColor; }
+.bar svg { display: block; width: 100%; height: 100%; }
+
+/* The button and what sits around it. */
+.mint { margin-top: $EDGE; }
+.note:not(:empty) { margin-bottom: 12px; }
+.buy { display: flex; gap: 8px; }
+.order { display: flex; align-items: center; border: 2px solid; border-radius: $CORNERS; }
+.order button { width: clamp(36px, 10cqi, 48px); height: 100%; font-size: 1.3em; }
+.order button:disabled { opacity: .4; }
+.order output { min-width: 1.4em; text-align: center; font-weight: 700; }
+.press { flex: 1; min-height: 68px; padding: 10px 16px; border: 2px solid var(--ink, #000); border-radius: $CORNERS; background: var(--ink, #000); color: var(--panel, #fff); font-size: clamp(17px, 5cqi, 1.2em); font-weight: 700; text-wrap: balance; }
+.press:disabled { background: none; color: inherit; }
+@media (hover: hover) { .press:hover:not(:disabled) { background: none; color: inherit; } }
+.wallets { margin-bottom: 8px; }
+.wallets button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; text-align: left; border-top: 2px solid; }
+.wallets button:hover { font-weight: 700; }
+.wallets img { width: 28px; height: 28px; }
+.ids { display: flex; flex-wrap: wrap; gap: 0 .5em; margin-bottom: 12px; font-weight: 700; }
+.links { display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 12px; font-size: .85em; }
+.links a, .links button { padding: 6px 0; color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+.links a:hover, .links button:hover { text-decoration-thickness: 3px; }
+
+/* The uncut sheet. One piece opens to fill it. */
+.sheet { order: ${if SHEET_SIDE == "left" { "-1" } else { "1" }}; position: sticky; top: 0; align-self: flex-start; overflow: hidden; display: grid; gap: $GAP; grid-template-columns: repeat($cols, 1fr); width: min(100dvh * $cols / $rows, 100vw - clamp(360px, 36vw, 620px)); aspect-ratio: $cols / $rows; }
+.piece { aspect-ratio: 1; min-width: 0; background: var(--paper, none); cursor: zoom-in; }
+.piece img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.piece:focus-visible { outline: 4px solid #fff; outline-offset: -8px; box-shadow: inset 0 0 0 4px #000; }
+.piece.open { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; aspect-ratio: auto; cursor: zoom-out; animation: open .22s ease-out; }
+@keyframes open { from { transform: scale(calc(1 / $cols), calc(1 / $rows)); } }
+@media (prefers-reduced-motion: reduce) { .piece.open { animation: none; } body { transition: none; } }
+
+@media (max-width: 860px), (max-aspect-ratio: 1/1) {
+  main { flex-direction: column; }
+  .panel { min-width: 0; }
+  .words { min-height: 0; padding: 20px; }
+  .sheet { order: -1; position: relative; width: 100%; }
+  .press { min-height: 60px; }
+}
+
+""")
+    for i in 0..inks.len() {
+        out.push(":root:has(main[data-piece=\"$i\"]) { --panel: ${inks[i].panel}; --ink: ${readable_on(inks[i].panel)}; }\n")
+        let x = if cols == 1 { 0 } else { (i % cols) * 100 / (cols - 1) }
+        let y = if rows == 1 { 0 } else { (i / cols) * 100 / (rows - 1) }
+        out.push(".piece[data-value=\"$i\"] { --paper: ${inks[i].paper}; transform-origin: $x% $y%; }\n")
+    }
+    out
+}

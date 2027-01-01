@@ -1,0 +1,43 @@
+namespace blood3
+
+// For `Page.pretend`: recognise a request, and make up an answer to it.
+
+/// Whether this request is asking the contract `read`.
+pub fn Call.asks<T>(c: Call, read: Read<T>) -> bool {
+    let .Some(data) = read.data else { return false }
+    c.method == "eth_call" && c.params.contains("\"to\":\"${read.to.lower()}\",\"data\":\"${hex(data)}\"")
+}
+
+/// A contract's answer holding one number.
+pub fn answer_number(n: u64) -> str { answer_values([.Uint { bits: 256 }], [of_u64(n)]) }
+
+/// A contract's answer.
+pub fn answer_values(kinds: Vec<Kind>, values: Vec<Value>) -> str {
+    let out: Option<Vec<u8>> = try encode(kinds, values)
+    "\"${hex(out ?? [])}\""
+}
+
+/// A wallet's answer to being asked for its account.
+pub fn answer_account(a: Address) -> str { "[\"${a.lower()}\"]" }
+
+/// The network's answer about a finished transaction.
+pub fn answer_receipt(logs: Vec<Log>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("status"); w.str("0x1")
+    w.key("logs")
+    w.begin_array()
+    for l in logs {
+        w.begin_object()
+        w.key("address"); w.str(l.address.lower())
+        w.key("data"); w.str(hex(l.data))
+        w.key("topics")
+        w.begin_array()
+        for t in l.topics { w.str(hex(t)) }
+        w.end_array()
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    std.json.Writer.finish(move w)
+}

@@ -1,0 +1,50 @@
+namespace blood3
+
+/// A question for a contract, made by a generated function such as `nft.price()`.
+/// Give it to `Link.get`. `data` is `None` when an argument doesn't fit its Solidity type.
+pub struct Read<T> {
+    to: Address,
+    data: Option<Vec<u8>>,
+    answer: fn(move Vec<u8>) -> Option<T>,
+}
+
+/// A transaction to a contract. Give it to `Link.send`.
+@derive(Eq, Show)
+pub struct Write {
+    to: Address,
+    data: Option<Vec<u8>>,
+    value: uint.U256,
+}
+
+/// A call to a `payable` function. Only these can carry coins.
+@derive(Eq, Show)
+pub struct Payable {
+    to: Address,
+    data: Option<Vec<u8>>,
+}
+
+/// Attach `wei` to the call.
+pub fn Payable.paying(p: Payable, wei: uint.U256) -> Write { Write { to: p.to, data: p.data.clone(), value: wei } }
+
+/// Plain coins to an address.
+pub fn transfer(to: Address, wei: uint.U256) -> Write { Write { to, data: .Some([]), value: wei } }
+
+/// The bytes of a call: the function's selector and its arguments.
+pub fn call_data(signature: str, kinds: Vec<Kind>, values: Vec<Value>) -> Option<Vec<u8>> {
+    let body: Option<Vec<u8>> = try encode(kinds, values)
+    let .Some(args) = body else { return .None }
+    let out = selector(signature)
+    out.push_bytes(args)
+    .Some(out)
+}
+
+/// One event a transaction left behind.
+@derive(Eq, Show)
+pub struct Log {
+    address: Address,
+    topics: Vec<Vec<u8>>,
+    data: Vec<u8>,
+}
+
+/// The hash in an event's first topic.
+pub fn topic(signature: str) -> Vec<u8> { std.crypto.keccak256(std.bytes.of_str(signature)).to_vec() }

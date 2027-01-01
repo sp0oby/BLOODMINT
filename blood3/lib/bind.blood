@@ -1,0 +1,425 @@
+namespace blood3
+
+/// One argument, result or field from a contract's JSON ABI.
+struct Param {
+    name: str,
+    kind: Kind,
+    indexed: bool,
+    /// Blood's name for the tuple inside `kind`, or empty.
+    tuple: str,
+    parts: Vec<Param>,
+}
+
+struct Item {
+    what: str,
+    name: str,
+    /// The Blood name.
+    short: str,
+    inputs: Vec<Param>,
+    outputs: Vec<Param>,
+    mutability: str,
+}
+
+/// The ABI can't be turned into Blood, and why.
+@derive(Eq, Show)
+pub struct CannotBind { why: str }
+
+const KEYWORDS: [str; 46] = ["as", "assert", "break", "catch", "const", "continue", "defer", "else", "enum", "extern", "fail", "fails", "false", "fn", "for", "from", "if", "impl", "in", "interpolator", "is", "layer", "let", "linear", "loop", "match", "mod", "move", "mut", "namespace", "needs", "priv", "provide", "pub", "requires", "return", "service", "struct", "test", "trait", "true", "try", "type", "view", "where", "while"]
+
+/// Names the generated code uses itself.
+const TAKEN: [str; 13] = ["all", "at", "blood3", "c", "code", "data", "event", "log", "logs", "one", "out", "rest", "uint"]
+/// Type names that already mean something.
+const TYPES: [str; 12] = ["Contract", "Reason", "Option", "Vec", "Result", "Map", "Set", "Some", "None", "Ok", "Err", "Self"]
+
+/// `name`, or `name` with `suffix` if something else has it.
+fn free_name(name: str, suffix: str, mut used: Vec<str>) -> str {
+    let out = name.clone()
+    let clash = true
+    while clash {
+        clash = false
+        for t in TYPES { if t == out { clash = true } }
+        for u in used { if u == out { clash = true } }
+        if clash { out.push(suffix) }
+    }
+    used.push(out.clone())
+    out
+}
+
+fn is_upper(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+fn is_word(b: u8) -> bool { is_upper(b) || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' }
+
+/// `maxPerWallet` to `max_per_wallet`, `tokenURI` to `token_uri`.
+pub fn snake(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !is_word(b) { continue }
+        if is_upper(b) {
+            let after_lower = i > 0 && !is_upper(s.byte(i - 1)) && s.byte(i - 1) != '_'
+            let starts_word = i > 0 && i + 1 < s.len() && is_upper(s.byte(i - 1)) && s.byte(i + 1) >= 'a' && s.byte(i + 1) <= 'z'
+            if after_lower || starts_word { out.push("_") }
+            out.push_byte(b + 32)
+        } else if !(b == '_' && out.is_empty()) { out.push_byte(b) }
+    }
+    while out.ends_with("_") { out = out[0..out.len() - 1].clone() }
+    for k in KEYWORDS { if k == out { return "${out}_" } }
+    for k in TAKEN { if k == out { return "${out}_" } }
+    if !out.is_empty() && out.byte(0) >= '0' && out.byte(0) <= '9' { return "n$out" }
+    out
+}
+
+/// `transfer_batch` or `transferBatch` to `TransferBatch`.
+fn camel(s: str) -> str {
+    let out = ""
+    let up = true
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '_' || !is_word(b) { up = true; continue }
+        out.push_byte(if up && b >= 'a' && b <= 'z' { b - 32 } else { b })
+        up = false
+    }
+    if out.is_empty() || out.byte(0) >= '0' && out.byte(0) <= '9' { "X$out" } else { out }
+}
+
+fn field(v: std.json.Value, key: str) -> str {
+    let f = v.get_view(key)
+    if f is .Some(x) { return x.as_str() ?? "" }
+    ""
+}
+
+fn bits_of(t: str, from: u64) -> u64 fails { CannotBind } {
+    if t.len() == from { return 256 }
+    let n: Option<u64> = try std.num.parse_u64(t[from..t.len()])
+    n ?? fail CannotBind { why: "there's no Solidity type called \"$t\"" }
+}
+
+fn kind_of(t: str, parts: Vec<Param>) -> Kind fails { CannotBind } {
+    if t.ends_with("]") {
+        let open: u64 = t.len() - 1
+        while open > 0 && t.byte(open) != '[' { open -= 1 }
+        let inner = kind_of(t[0..open].clone(), parts)?
+        if open + 2 == t.len() { return .List { of: [inner] } }
+        let n: Option<u64> = try std.num.parse_u64(t[open + 1..t.len() - 1])
+        return .Array { of: [inner], n: n ?? fail CannotBind { why: "\"$t\" has a bad length" } }
+    }
+    match t {
+        "address" | "address payable" => .Address,
+        "bool" => .Bool,
+        "string" => .Text,
+        "bytes" => .Bytes,
+        "function" => .Fixed { size: 24 },
+        "tuple" => {
+            let of: Vec<Kind> = []
+            for p in parts { of.push(p.kind.clone()) }
+            .Tuple { of }
+        },
+        _ => {
+            let k: Kind = if t.starts_with("uint") { .Uint { bits: bits_of(t, 4)? } }
+                else if t.starts_with("int") { .Int { bits: bits_of(t, 3)? } }
+                else if t.starts_with("bytes") { .Fixed { size: bits_of(t, 5)? } }
+                else { fail CannotBind { why: "the type \"$t\" isn't supported" } }
+            let fine = match k {
+                .Uint { bits } | .Int { bits } => bits % 8 == 0 && bits >= 8 && bits <= 256,
+                .Fixed { size } => size >= 1 && size <= 32,
+                _ => false,
+            }
+            if !fine { fail CannotBind { why: "there's no Solidity type called \"$t\"" } }
+            k
+        },
+    }
+}
+
+fn params(v: std.json.Value, key: str, owner: str) -> Vec<Param> fails { CannotBind } {
+    let out: Vec<Param> = []
+    let list = v.get_view(key)
+    if list is .Some(items) {
+        for i in 0..items.len() {
+            let one = items.at_view(i)
+            if one is .Some(p) {
+                let raw = field(p, "name")
+                let name = snake(raw)
+                if name.is_empty() { name = if key == "outputs" { "out$i" } else { "arg$i" } }
+                for other in out { if other.name == name { name = "${name}_$i" } }
+                // "struct Shop.Order[]" names the tuple "Order".
+                let internal = field(p, "internalType")
+                let tuple = ""
+                if field(p, "type").starts_with("tuple") {
+                    let n = if internal.starts_with("struct ") { internal[7..internal.len()].clone() } else { "${owner}_$name" }
+                    let dot: Option<u64> = try n.find(".")
+                    if dot is .Some(d) { n = n[d + 1..n.len()].clone() }
+                    let open: Option<u64> = try n.find("[")
+                    if open is .Some(o) { n = n[0..o].clone() }
+                    tuple = camel(n)
+                    for t in TYPES { if t == tuple { tuple.push("Struct") } }
+                }
+                let parts = params(p, "components", "${owner}_$name")?
+                let kind = kind_of(field(p, "type"), parts)?
+                let marked = p.get_view("indexed")
+                let indexed = if marked is .Some(b) { b.as_bool() ?? false } else { false }
+                out.push(Param { name, kind, indexed, tuple, parts })
+            }
+        }
+    }
+    out
+}
+
+fn signature(i: Item) -> str {
+    let names: Vec<str> = []
+    for p in i.inputs { names.push(p.kind.name()) }
+    "${i.name}(${std.text.join(names, ",")})"
+}
+
+// Writing Blood.
+
+fn kind_code(k: Kind) -> str {
+    match k {
+        .Uint { bits } => ".Uint { bits: $bits }",
+        .Int { bits } => ".Int { bits: $bits }",
+        .Address => ".Address",
+        .Bool => ".Bool",
+        .Fixed { size } => ".Fixed { size: $size }",
+        .Bytes => ".Bytes",
+        .Text => ".Text",
+        .List { of } => ".List { of: [${kind_code(of[0])}] }",
+        .Array { of, n } => ".Array { of: [${kind_code(of[0])}], n: $n }",
+        .Tuple { of } => {
+            let all: Vec<str> = []
+            for x in of { all.push(kind_code(x)) }
+            ".Tuple { of: [${std.text.join(all, ", ")}] }"
+        },
+    }
+}
+
+fn type_code(k: Kind, tuple: str) -> str {
+    match k {
+        .Uint { bits } => if bits <= 64 { "u64" } else { "uint.U256" },
+        .Int { .. } => "blood3.Signed",
+        .Address => "blood3.Address",
+        .Bool => "bool",
+        .Fixed { .. } | .Bytes => "Vec<u8>",
+        .Text => "str",
+        .List { of } => "Vec<${type_code(of[0], tuple)}>",
+        .Array { of, .. } => "Vec<${type_code(of[0], tuple)}>",
+        .Tuple { .. } => tuple.clone(),
+    }
+}
+
+/// An expression that turns the Blood value `x` into a `blood3.Value`.
+fn into_code(k: Kind, tuple: str, x: str, depth: u64) -> str {
+    match k {
+        .Uint { bits } => if bits <= 64 { "blood3.of_u64($x)" } else { "blood3.Value.Number { v: $x }" },
+        .Int { .. } => "blood3.Value.Number { v: $x.raw }",
+        .Address => "blood3.Value.Address { v: $x }",
+        .Bool => "blood3.Value.Bool { v: $x }",
+        .Fixed { .. } | .Bytes => "blood3.Value.Bytes { v: $x.clone() }",
+        .Text => "blood3.of_text($x)",
+        .List { of } => "blood3.Value.Many { v: $x.map({ x$depth => ${into_code(of[0], tuple, "x$depth", depth + 1)} }) }",
+        .Array { of, .. } => "blood3.Value.Many { v: $x.map({ x$depth => ${into_code(of[0], tuple, "x$depth", depth + 1)} }) }",
+        .Tuple { .. } => "$tuple.into_value($x)",
+    }
+}
+
+/// Statements that fill `name` from the `blood3.Value` expression `x`.
+fn from_code(k: Kind, tuple: str, name: str, x: str, pad: str) -> str {
+    let simple = match k {
+        .Uint { bits } => if bits <= 64 { "as_u64" } else { "as_u256" },
+        .Int { .. } => "as_signed",
+        .Address => "as_address",
+        .Bool => "as_bool",
+        .Fixed { .. } | .Bytes => "as_bytes",
+        .Text => "as_text",
+        _ => "",
+    }
+    if !simple.is_empty() { return "${pad}let $name = blood3.$simple($x)?\n" }
+    match k {
+        .List { of } | .Array { of, .. } => {
+            let inner = from_code(of[0], tuple, "${name}_one", "${name}_raw", "$pad    ")
+            "${pad}let $name: ${type_code(k, tuple)} = []\n${pad}for ${name}_raw in blood3.as_many($x)? {\n$inner$pad    $name.push(${name}_one)\n$pad}\n"
+        },
+        _ => "${pad}let $name = $tuple.from_value($x)?\n",
+    }
+}
+
+fn struct_code(name: str, fields: Vec<Param>, doc: str) -> str {
+    let out = "\n$doc@derive(Eq, Show)\npub struct $name {\n"
+    for f in fields { out.push("    ${f.name}: ${type_code(f.kind, f.tuple)},\n") }
+    out.push("}\n")
+    out
+}
+
+/// Every tuple in `all`, innermost first, once per name.
+fn tuples(all: Vec<Param>, mut seen: Vec<str>, mut out: str) fails { CannotBind } {
+    for p in all {
+        tuples(p.parts, mut seen, mut out)?
+        if p.tuple.is_empty() { continue }
+        let shape = "${p.tuple}:"
+        for f in p.parts { shape.push("${f.name} ${f.kind.name()},") }
+        let done = false
+        for s in seen {
+            if s == shape { done = true } else if s.starts_with("${p.tuple}:") {
+                fail CannotBind { why: "two different structs are both called \"${p.tuple}\"" }
+            }
+        }
+        if done { continue }
+        seen.push(shape)
+        out.push(struct_code(p.tuple, p.parts, ""))
+        let into: Vec<str> = []
+        let from = ""
+        let names: Vec<str> = []
+        for i in 0..p.parts.len() {
+            let f = p.parts[i].clone()
+            into.push(into_code(f.kind, f.tuple, "s.${f.name}", 0))
+            from.push(from_code(f.kind, f.tuple, f.name, "all[$i]", "    "))
+            names.push(f.name.clone())
+        }
+        out.push("\nfn ${p.tuple}.into_value(s: ${p.tuple}) -> blood3.Value {\n    .Many { v: [${std.text.join(into, ", ")}] }\n}\n")
+        out.push("\nfn ${p.tuple}.from_value(v: blood3.Value) -> ${p.tuple} fails { blood3.BadData } {\n    let all = blood3.as_many(v)?\n    if all.len() != ${p.parts.len()} { fail blood3.BadData {} }\n$from    ${p.tuple} { ${std.text.join(names, ", ")} }\n}\n")
+    }
+}
+
+fn kinds_code(all: Vec<Param>) -> str {
+    let out: Vec<str> = []
+    for p in all { out.push(kind_code(p.kind)) }
+    "[${std.text.join(out, ", ")}]"
+}
+
+fn call_code(i: Item) -> str {
+    let values: Vec<str> = []
+    for p in i.inputs { values.push(into_code(p.kind, p.tuple, p.name, 0)) }
+    "blood3.call_data(\"${signature(i)}\", ${kinds_code(i.inputs)}, [${std.text.join(values, ", ")}])"
+}
+
+fn function_code(i: Item, mut used: Vec<str>) -> str {
+    let args = "c: Contract"
+    for p in i.inputs { args.push(", ${p.name}: ${type_code(p.kind, p.tuple)}") }
+    let returns: Vec<str> = []
+    for p in i.outputs { returns.push(p.kind.name()) }
+    let tail = if returns.is_empty() { "" } else { " returns (${std.text.join(returns, ", ")})" }
+    let doc = "\n/// `${signature(i)} ${i.mutability}$tail`\n"
+    if i.mutability == "payable" {
+        return "${doc}pub fn Contract.${i.short}($args) -> blood3.Payable {\n    blood3.Payable { to: c.at, data: ${call_code(i)} }\n}\n"
+    }
+    if i.mutability != "view" && i.mutability != "pure" {
+        return "${doc}pub fn Contract.${i.short}($args) -> blood3.Write {\n    blood3.Write { to: c.at, data: ${call_code(i)}, value: uint.U256.ZERO }\n}\n"
+    }
+    let out = ""
+    let many = i.outputs.len() != 1
+    let result = if many { free_name("${camel(i.short)}Result", "_", mut used) } else { type_code(i.outputs[0].kind, i.outputs[0].tuple) }
+    if many { out.push(struct_code(result, i.outputs, "")) }
+    out.push("${doc}pub fn Contract.${i.short}($args) -> blood3.Read<$result> {\n    blood3.Read { to: c.at, data: ${call_code(i)}, answer: answer_${i.short} }\n}\n")
+    let steps = ""
+    let names: Vec<str> = []
+    for k in 0..i.outputs.len() {
+        let p = i.outputs[k].clone()
+        steps.push(from_code(p.kind, p.tuple, p.name, "all[$k]", "    "))
+        names.push(p.name.clone())
+    }
+    let value = if many { "$result { ${std.text.join(names, ", ")} }" } else { names[0].clone() }
+    out.push("\nfn take_${i.short}(data: Vec<u8>) -> $result fails { blood3.BadData } {\n    let all = blood3.decode(${kinds_code(i.outputs)}, data)?\n$steps    $value\n}\n")
+    out.push("\nfn answer_${i.short}(move data: Vec<u8>) -> Option<$result> {\n    let out: Option<$result> = try take_${i.short}(data)\n    out\n}\n")
+    out
+}
+
+/// What an event holds: indexed values that don't fit a topic are only there as a hash.
+fn event_fields(i: Item) -> Vec<Param> {
+    let out: Vec<Param> = []
+    for p in i.inputs {
+        let big = match p.kind { .Bytes | .Text | .List { .. } | .Array { .. } | .Tuple { .. } => true, _ => false }
+        if p.indexed && big {
+            out.push(Param { name: "${p.name}_hash", kind: .Fixed { size: 32 }, indexed: true, tuple: "", parts: [] })
+        } else { out.push(p.clone()) }
+    }
+    out
+}
+
+fn event_code(i: Item, mut used: Vec<str>) -> str {
+    let fields = event_fields(i)
+    let name = free_name(camel(i.short), "Event", mut used)
+    let out = struct_code(name, fields, "/// The event `${signature(i)}`.\n")
+    let plain: Vec<Param> = []
+    let steps = ""
+    let names: Vec<str> = []
+    let topic: u64 = 1
+    for f in fields {
+        if f.indexed {
+            steps.push(from_code(f.kind, f.tuple, f.name, "blood3.decode([${kind_code(f.kind)}], log.topics[$topic])?[0]", "    "))
+            topic += 1
+        } else {
+            steps.push(from_code(f.kind, f.tuple, f.name, "all[${plain.len()}]", "    "))
+            plain.push(f.clone())
+        }
+        names.push(f.name.clone())
+    }
+    out.push("\nfn take_${i.short}_event(log: blood3.Log) -> $name fails { blood3.BadData } {\n    if log.topics.len() != $topic || log.topics[0] != blood3.topic(\"${signature(i)}\") { fail blood3.BadData {} }\n")
+    if !plain.is_empty() { out.push("    let all = blood3.decode(${kinds_code(plain)}, log.data)?\n") }
+    out.push("$steps    $name { ${std.text.join(names, ", ")} }\n}\n")
+    out.push("\n/// Every `${i.name}` event this contract left in `logs`.\npub fn Contract.${i.short}_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<$name> {\n    let out: Vec<$name> = []\n    for log in logs {\n        if log.address != c.at { continue }\n        let one: Option<$name> = try take_${i.short}_event(log)\n        if one is .Some(event) { out.push(event.clone()) }\n    }\n    out\n}\n")
+    out
+}
+
+fn errors_code(errors: Vec<Item>) -> str {
+    let out = "\n/// The contract's own errors. Get one from `reason`.\n@derive(Eq, Show)\npub enum Reason {\n"
+    for i in errors {
+        out.push("    ${camel(i.short)}")
+        if !i.inputs.is_empty() {
+            let fields: Vec<str> = []
+            for p in i.inputs { fields.push("${p.name}: ${type_code(p.kind, p.tuple)}") }
+            out.push(" { ${std.text.join(fields, ", ")} }")
+        }
+        out.push(",\n")
+    }
+    out.push("}\n\nfn take_reason(data: Vec<u8>) -> Reason fails { blood3.BadData } {\n    if data.len() < 4 { fail blood3.BadData {} }\n    let code = data[0..4].to_vec()\n    let rest = data[4..data.len()].to_vec()\n")
+    for i in errors {
+        out.push("    if code == blood3.selector(\"${signature(i)}\") {\n")
+        if i.inputs.is_empty() { out.push("        return .${camel(i.short)}\n    }\n"); continue }
+        out.push("        let all = blood3.decode(${kinds_code(i.inputs)}, rest)?\n")
+        let names: Vec<str> = []
+        for k in 0..i.inputs.len() {
+            let p = i.inputs[k].clone()
+            out.push(from_code(p.kind, p.tuple, p.name, "all[$k]", "        "))
+            names.push(p.name.clone())
+        }
+        out.push("        return .${camel(i.short)} { ${std.text.join(names, ", ")} }\n    }\n")
+    }
+    out.push("    fail blood3.BadData {}\n}\n\n/// Which of the contract's errors `data` is, if it's one of them.\npub fn reason(data: Vec<u8>) -> Option<Reason> {\n    let out: Option<Reason> = try take_reason(data)\n    out\n}\n")
+    out
+}
+
+/// Turn a contract's JSON ABI into a Blood file. Takes a bare ABI, or a file from Foundry or Hardhat.
+pub fn bind(json: str, namespace_name: str, source: str) -> str fails { CannotBind } {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(json)
+    let .Some(root) = parsed else { fail CannotBind { why: "$source isn't JSON" } }
+    let abi: Option<std.json.Value> = if root.is_array() { .Some(root.clone()) } else { try root.get("abi") }
+    let .Some(list) = abi else { fail CannotBind { why: "$source has no \"abi\" in it" } }
+    let items: Vec<Item> = []
+    for n in 0..list.len() {
+        let one = list.at_view(n)
+        if one is .Some(v) {
+            let what = field(v, "type")
+            if what != "function" && what != "event" && what != "error" { continue }
+            let anonymous = v.get_view("anonymous")
+            if anonymous is .Some(b) { if b.as_bool() ?? false { continue } }
+            let name = field(v, "name")
+            let short = snake(name)
+            let same: u64 = 1
+            for other in items { if other.what == what && snake(other.name) == short { same += 1 } }
+            if same > 1 { short = "${short}_$same" }
+            items.push(Item { what, inputs: params(v, "inputs", name)?, outputs: params(v, "outputs", name)?, name, short, mutability: field(v, "stateMutability") })
+        }
+    }
+    if items.is_empty() { fail CannotBind { why: "$source has no functions, events or errors" } }
+    let out = "/// Made from $source by Blood3. Don't edit it: run the command again when the contract changes.\nnamespace $namespace_name\n\n/// The contract at one address.\n@derive(Copy, Eq, Show)\npub struct Contract { at: blood3.Address }\n\npub fn at(address: blood3.Address) -> Contract { Contract { at: address } }\n"
+    let seen: Vec<str> = []
+    for i in items {
+        tuples(i.inputs, mut seen, mut out)?
+        tuples(i.outputs, mut seen, mut out)?
+    }
+    let used: Vec<str> = []
+    for s in seen { used.push((s.split(":").get(0) ?? "").clone()) }
+    for i in items { if i.what == "function" { out.push(function_code(i, mut used)) } }
+    for i in items { if i.what == "event" { out.push(event_code(i, mut used)) } }
+    let errors: Vec<Item> = []
+    for i in items { if i.what == "error" { errors.push(i.clone()) } }
+    if !errors.is_empty() { out.push(errors_code(errors)) }
+    out
+}
