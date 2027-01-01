@@ -14,7 +14,7 @@
 </div>
 
 > [!WARNING]
-> **BloodMint is early (`0.5.0`) and will change, with no backward compatibility before `1.0`.**
+> **BloodMint is early (`0.6.0`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. Neither the page nor the sample contract is audited. Try your whole mint on a testnet first.
 
 Fork it, edit one file, and get a static mint page you can host anywhere. The page, its style and its settings are all Blood: no HTML, CSS or JavaScript files, and no npm.
@@ -27,6 +27,8 @@ Fork it, edit one file, and get a static mint page you can host anywhere. The pa
 - **Allowlist and public phases.** The page follows the contract, so it opens by itself when you change the phase.
 - **A rehearsal before every mint.** The page runs the mint against the chain first. If it would fail, the wallet never opens and the page says why.
 - **The reveal.** After a mint, the pieces you got take over the sheet, with their traits. If the art is still hidden, they appear by themselves once you reveal it.
+- **Backup RPCs.** If the one you use goes down in the middle of a mint, the page moves to the next and carries on.
+- **Video, sound and 3D.** Videos play and sound gets a player. A 3D model or a page shows its picture, with a link to open it.
 - **Any browser wallet.** It finds installed wallets through EIP-6963, and switches or adds the network when needed.
 - **Wallets on a phone.** Add a free WalletConnect project ID and people can scan a code, or jump to their wallet app.
 - **A live wall.** "Just minted" shows the newest nine pieces and who holds them, and new ones land as they're minted.
@@ -181,10 +183,11 @@ In `drop.blood`, set `contract` to the address and `chain` to your network:
 
 ```blood
 contract: "0x...",
-chain: blood3.Chain { id: 8453, name: "Base", rpc: "https://your-rpc.example", explorer: "https://basescan.org", symbol: "ETH" },
+chain: blood3.Chain { id: 8453, name: "Base", rpc: "https://your-rpc.example", explorer: "https://basescan.org", symbol: "ETH" }
+    .backed_by(["https://another-rpc.example"]),
 ```
 
-Use your own RPC for a real mint, because the public ones are rate limited. Its address is visible to visitors, so restrict the key to your domain. The sample contract needs a chain with Ethereum's Cancun upgrade.
+Use your own RPC for a real mint, because the public ones are rate limited. Add at least one backup from a different company: the page switches when the first stops answering or says to slow down. Its address is visible to visitors, so restrict the key to your domain. The sample contract needs a chain with Ethereum's Cancun upgrade.
 
 The deploy prints a `first_block`. Put that in `drop.blood` too, and people can open "Yours" to see everything they own.
 
@@ -278,7 +281,7 @@ Then run `blood check`. If a name differs from the sample contract, it points at
 | `demo.blood` | The pretend chain and wallet, also used by the tests |
 | `nft/nft.blood` | The contract as typed Blood functions, made from its ABI |
 | `main.blood`, `settings.blood`, `color.blood` | The commands, the checks, and the colors picked from the art |
-| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.3.3`, the library that talks to wallets and the chain |
+| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.4.0`, the library that talks to wallets and the chain |
 
 Browsers only let JavaScript talk to wallets, so the finished site has one script of about 150 lines. It comes from Blood3, carries messages and makes no decisions.
 
@@ -287,7 +290,7 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 ## Limits
 
 - **WalletConnect hasn't met every wallet.** It's tested against an older release of WalletConnect's wallet library and a stand-in for their relay. Try it with real phones before you launch.
-- **The page trusts your RPC** for what it shows. The wallet still shows the real transaction before signing.
+- **The page trusts your RPCs** for what it shows. The wallet still shows the real transaction before signing.
 - **Minting costs gas.** On Ethereum the sample contract used about 118,000 gas for a first mint of one and 151,000 for three, before the Glamsterdam upgrade. Expect more on a chain that has it.
 - **The allowlist is a list of addresses** with one shared limit, not an amount per address.
 
@@ -301,6 +304,11 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 No code is copied from other Blood projects.
 
 ## Changelog
+
+**0.6.0**
+
+- Backup RPCs, with `backed_by` in `drop.blood`. A mint survives an RPC going down.
+- Videos and sound play, and 3D pieces link to their file.
 
 **0.5.0**
 

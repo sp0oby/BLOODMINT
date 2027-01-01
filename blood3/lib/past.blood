@@ -68,6 +68,7 @@ pub fn Link.past<T: std.Storable + std.Clone>(mut l: Link, search: Search<T>, si
 pub fn Link.past_on<T: std.Storable + std.Clone>(mut l: Link, c: Chain, search: Search<T>, since: Since) -> Past<T> {
     for t in search.topics { if t is .Some(b) { if b.is_empty() { return Past { found: [], complete: true, stuck: false } } } }
     let filter = search.filter()
+    know(mut l, c)
     let key = "${c.rpc} $since $filter"
     let _ = look_at(mut l, "rpc", c.rpc, "eth_blockNumber", "[]", true)
     for i in 0..l.scans.len() {

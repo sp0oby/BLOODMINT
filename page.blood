@@ -429,14 +429,22 @@ fn latest(mut link: blood3.Link, minted: uint.U256) -> html.Html {
 }
 
 /// One token on the wall: its picture, or its number until there is one.
-struct Look { picture: html.Html, blank: bool, traits: Vec<blood3.Trait>, why: str }
+struct Look { picture: html.Html, full: html.Html, link: str, blank: bool, traits: Vec<blood3.Trait>, why: str }
 
 fn look_at(mut link: blood3.Link, id: uint.U256) -> Look {
     let d = drop()
-    let out = Look { picture: html"<span>#${"$id"}</span>", blank: true, traits: [], why: "" }
+    let number = html"<span>#${"$id"}</span>"
+    let out = Look { picture: number.clone(), full: number, link: "", blank: true, traits: [], why: "" }
     let .Some(uri) = link.get(d.nft().token_uri(id)) else { return out }
     if uri.is_empty() { out.why = "The art is still under wraps. It shows once it's revealed."; return out }
-    if link.piece_from(uri, d.gateways) is .Some(piece) { out.picture = piece.picture(); out.blank = false; out.traits = piece.traits.clone() } else { out.why = "Fetching the art. A new upload can take a minute." }
+    if link.piece_from(uri, d.gateways) is .Some(piece) { 
+        out.picture = piece.picture()
+        out.full = piece.show()
+        // A model or a page opens in its own tab.
+        if piece.media() == .Model || piece.media() == .Other { out.link = piece.animation.clone() }
+        out.blank = false
+        out.traits = piece.traits.clone()
+    } else { out.why = "Fetching the art. A new upload can take a minute." }
     out
 }
 
@@ -459,7 +467,8 @@ fn pieces(mut link: blood3.Link, mine: Vec<uint.U256>) -> html.Html {
     if mine.len() == 1 {
         let look = look_at(mut link, mine[0])
         let words = if look.why.is_empty() { html.each(look.traits, { t => html"<span>${t.kind} <b>${t.value}</b></span> " }) } else { html"<span>${look.why}</span>" }
-        return html"<div class='sheet solo'><figure class='${if look.blank { "blank" } else { "" }}'><div>${look.picture}</div><figcaption><b>#${"${mine[0]}"}</b> $words</figcaption></figure></div>"
+        let more = if look.link.is_empty() { html.Html.empty() } else { html"<a href='${look.link}' target='_blank' rel='noopener noreferrer'>Open the full piece</a>" }
+        return html"<div class='sheet solo'><figure class='${if look.blank { "blank" } else { "" }}'><div>${look.full}</div><figcaption><b>#${"${mine[0]}"}</b> $words $more</figcaption></figure></div>"
     }
     let across: u64 = 1
     while across * across < mine.len() && across < 4 { across += 1 }

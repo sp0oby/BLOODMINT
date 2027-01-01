@@ -32,6 +32,7 @@ This is an NFT mint page written in Blood, forked from BloodMint. The person you
 - Use `--panel` and `--ink` for color. They're picked from the art, and `--ink` is always readable on `--panel`.
 - No `style="..."` attributes, no scripts, and no fonts or images from other sites. The page's security policy blocks them. Put styles in `look.blood`, fonts in `fonts/` and images in `art/`.
 - In HTML, `html"..."` escapes what you put in it. Don't use `raw_trusted`.
+- Keep at least one backup RPC in `chain`, from a different provider than the first.
 - Don't put secrets in any file. Everything here ends up public, the RPC address included.
 - Never deploy a contract, send a transaction or change `contract` to a live address unless the person asks for exactly that.
 

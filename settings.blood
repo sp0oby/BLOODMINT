@@ -50,6 +50,7 @@ pub fn Drop.problem(d: Drop) -> Option<str> {
     for a in d.art { if a.contains("/") || a.contains("\\") || a.starts_with(".") { return .Some("art \"$a\" must be a file name in art/, not a path") } }
     if d.color != "art" && d.color != "paper" && !is_color(d.color) { return .Some("color \"${d.color}\" isn't \"art\", \"paper\" or a color like #ec1a80") }
     if !blood3.kit.is_web_address(d.chain.rpc) { return .Some("the RPC \"${d.chain.rpc}\" must be a full https:// address") }
+    for b in d.chain.backups { if !blood3.kit.is_web_address(b) { return .Some("the backup RPC \"$b\" must be a full https:// address") } }
     for a in [d.url.clone(), d.chain.explorer.clone()] {
         if !a.is_empty() && (!blood3.kit.is_web_address(a) || a.ends_with("/")) { return .Some("\"$a\" must be a full https:// address with no / at the end") }
     }

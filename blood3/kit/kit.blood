@@ -52,10 +52,11 @@ pub fn is_web_address(s: str) -> bool {
 /// The finished HTML file. The browser itself stops the page from contacting anything but the RPC.
 pub fn document(s: Site) -> str {
     let reach = if s.chain.rpc.is_empty() { "" } else { " ${origin(s.chain.rpc)}" }
-    for c in s.chains { reach.push(" ${origin(c.rpc)}") }
+    for b in s.chain.backups { reach.push(" ${origin(b)}") }
+    for c in s.chains { for r in c.rpcs() { reach.push(" ${origin(r)}") } }
     let more = ""
     for a in s.allow { let o = origin(a); more.push(" $o"); if o.starts_with("https://") { more.push(" https://*.${o[8..o.len()]}") } }
-    let policy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'$reach$more; img-src 'self' data:$more; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'"
+    let policy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'$reach$more; img-src 'self' data:$more; media-src 'self'$more; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'"
     let icon = html.when(!s.icon.is_empty(), { => html"<link rel='icon' href='${s.icon}'>" })
     let share = html.when(!s.url.is_empty(), { => html"<meta property='og:url' content='${s.url}'><meta property='og:image' content='${s.url}/${s.preview}'><meta name='twitter:card' content='summary_large_image'>" })
     let page = html"""
@@ -116,7 +117,8 @@ fn compile(entry: str) needs { std.sys.Process } fails { Problem } {
 /// Write the whole site to `dist/`, replacing what was there.
 pub fn build(s: Site) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
     if !s.chain.rpc.is_empty() && !is_web_address(s.chain.rpc) { fail Problem { msg: "the RPC \"${s.chain.rpc}\" must be a full https:// address" } }
-    for c in s.chains { if !is_web_address(c.rpc) { fail Problem { msg: "the RPC \"${c.rpc}\" must be a full https:// address" } } }
+    for b in s.chain.backups { if !is_web_address(b) { fail Problem { msg: "the backup RPC \"$b\" must be a full https:// address" } } }
+    for c in s.chains { for r in c.rpcs() { if !is_web_address(r) { fail Problem { msg: "the RPC \"$r\" must be a full https:// address" } } } }
     for a in s.allow { if !is_web_address(a) && !(a.starts_with("wss://") && is_web_address("https://${a[6..a.len()]}")) && !(a.starts_with("ws://localhost:") && is_web_address("http://${a[5..a.len()]}")) { fail Problem { msg: "\"$a\" must be a full https:// or wss:// address" } } }
     try {
         if std.sys.Fs.exists("dist")? { std.sys.Fs.remove_tree("dist")? }

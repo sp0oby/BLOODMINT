@@ -11,7 +11,15 @@ pub struct Chain {
     explorer: str = "",
     /// The coin fees are paid in.
     symbol: str = "ETH",
+    /// Other RPCs, used in turn when the first one stops answering.
+    backups: Vec<str> = [],
 }
+
+/// The same chain, with other RPCs to fall back on.
+pub fn Chain.backed_by(c: Chain, others: Vec<str>) -> Chain { let out = c.clone(); out.backups = others.clone(); out }
+
+/// Every RPC of this chain, in order.
+pub fn Chain.rpcs(c: Chain) -> Vec<str> { let out = [c.rpc.clone()]; for b in c.backups { out.push(b.clone()) }; out }
 
 pub fn ethereum(rpc: str) -> Chain { Chain { id: 1, name: "Ethereum", rpc: rpc.clone(), explorer: "https://etherscan.io" } }
 pub fn sepolia(rpc: str) -> Chain { Chain { id: 11155111, name: "Sepolia", rpc: rpc.clone(), explorer: "https://sepolia.etherscan.io" } }
@@ -131,7 +139,14 @@ enum Ask {
 struct Pending {
     id: u64,
     ask: Ask,
+    call: Call,
+    /// Which of the chain's RPCs it went to, and how many it has tried.
+    line: u64,
+    tries: u64,
 }
+
+/// The RPCs of one chain, and the one in use. Requests are filed under the first.
+struct Route { main: str, all: Vec<str>, at: u64 }
 
 /// One remembered answer.
 struct Slot {
@@ -164,6 +179,7 @@ pub struct Link {
     round: u64,
     ticks: u64,
     slots: Vec<Slot>,
+    routes: Vec<Route>,
     scans: Vec<Scan>,
     phone: Phone,
     /// Who sent the open transaction, and with which nonce.
@@ -200,10 +216,12 @@ pub struct Call {
 const REFRESH_EVERY: u64 = 3
 
 pub fn Link.new(chain: Chain) -> Link {
-    Link {
+    let l = Link {
         chain: chain.clone(), offered: [], solo: false, chosen: "", connecting: false, who: .None, on_chain: .None, epoch: 0, round: 0, ticks: 0,
-        slots: [], scans: [], phone: Phone.new(), sent_by: .None, sent_as: .None, gone: 0, write: .None, now: .None, seal: .None, clock: 0, host: "", page: "", problem: .None, next_id: 1, pending: [], calls: [],
+        slots: [], routes: [], scans: [], phone: Phone.new(), sent_by: .None, sent_as: .None, gone: 0, write: .None, now: .None, seal: .None, clock: 0, host: "", page: "", problem: .None, next_id: 1, pending: [], calls: [],
     }
+    know(mut l, chain)
+    l
 }
 
 fn ask(mut l: Link, via: str, method: str, params: str, move why: Ask) { let rpc = l.chain.rpc.clone(); ask_at(mut l, via, rpc, method, params, move why) }
@@ -211,8 +229,50 @@ fn ask(mut l: Link, via: str, method: str, params: str, move why: Ask) { let rpc
 fn ask_at(mut l: Link, via: str, rpc: str, method: str, params: str, move why: Ask) {
     let id = l.next_id
     l.next_id += 1
-    l.pending.push(Pending { id, ask: move why })
-    l.calls.push(Call { id, via: via.clone(), method: method.clone(), params: params.clone(), rpc: if via == "rpc" { rpc.clone() } else { "" } })
+    let call = Call { id, via: via.clone(), method: method.clone(), params: params.clone(), rpc: if via == "rpc" { rpc.clone() } else { "" } }
+    l.pending.push(Pending { id, ask: move why, call: call.clone(), line: route_at(l, call.rpc), tries: 1 })
+    l.calls.push(call)
+}
+
+/// Remember a chain's backups.
+fn know(mut l: Link, c: Chain) {
+    if c.backups.is_empty() { return }
+    for r in l.routes { if r.main == c.rpc { return } }
+    l.routes.push(Route { main: c.rpc.clone(), all: c.rpcs(), at: 0 })
+}
+
+fn route_at(l: Link, main: str) -> u64 { for r in l.routes { if r.main == main { return r.at } }; 0 }
+
+/// Where a request really goes now.
+fn live_rpc(l: Link, main: str) -> str { for r in l.routes { if r.main == main { return r.all[r.at].clone() } }; main.clone() }
+
+/// Whether the RPC itself is the problem: no answer, an answer that isn't JSON-RPC, or "slow down".
+/// A contract saying no has a code or data, and asking someone else wouldn't change it.
+fn is_outage(v: std.json.Value) -> bool {
+    if !text_at(v, "data").is_empty() { return false }
+    let code: i64 = 0
+    let c = v.get_view("code")
+    if c is .Some(x) { code = x.as_i64() ?? 0 }
+    let words = std.text.ascii_lower_str(text_at(v, "message"))
+    code == 0 && !words.contains("revert") || code == -32005 || code == 429 || words.contains("rate limit") || words.contains("too many requests")
+}
+
+/// Send a failed request to the next RPC. Hands it back if there's nobody left to ask.
+fn reroute(mut l: Link, move p: Pending) -> Option<Pending> {
+    for i in 0..l.routes.len() {
+        if l.routes[i].main != p.call.rpc { continue }
+        if p.tries >= l.routes[i].all.len() { return .Some(move p) }
+        // Requests go out together, so only the first failure moves everyone along.
+        if l.routes[i].at == p.line { l.routes[i].at = (p.line + 1) % l.routes[i].all.len() }
+        let id = l.next_id
+        l.next_id += 1
+        let call = p.call.clone()
+        call.id = id
+        l.calls.push(call.clone())
+        l.pending.push(Pending { id, ask: move p.ask, call, line: l.routes[i].at, tries: p.tries + 1 })
+        return .None
+    }
+    .Some(move p)
 }
 
 // Reading.
@@ -247,6 +307,7 @@ pub fn Link.get<T: std.Storable>(mut l: Link, read: Read<T>) -> Option<T> { let 
 /// `get` from a contract on another chain. The site's `chains` must list it.
 pub fn Link.get_on<T: std.Storable>(mut l: Link, c: Chain, read: Read<T>) -> Option<T> {
     if read.data is .None { return .None }
+    know(mut l, c)
     let params = call_form(read)
     let .Some(raw) = look_at(mut l, "rpc", c.rpc, "eth_call", params, false).answer else { return .None }
     let answer = read.answer
@@ -264,6 +325,7 @@ struct Maybe<T> { value: Option<T>, settled: bool }
 
 fn Link.maybe<T: std.Storable>(mut l: Link, c: Chain, read: Read<T>) -> Maybe<T> {
     if read.data is .None { return Maybe { value: .None, settled: true } }
+    know(mut l, c)
     let seen = look_at(mut l, "rpc", c.rpc, "eth_call", call_form(read), true)
     let .Some(raw) = seen.answer else { return Maybe { value: .None, settled: seen.failed } }
     let answer = read.answer
@@ -276,6 +338,7 @@ pub fn Link.balance(mut l: Link, of: Address) -> Option<uint.U256> { let c = l.c
 
 /// `balance` on another chain.
 pub fn Link.balance_on(mut l: Link, c: Chain, of: Address) -> Option<uint.U256> {
+    know(mut l, c)
     let .Some(raw) = look_at(mut l, "rpc", c.rpc, "eth_getBalance", "[\"${of.lower()}\",\"latest\"]", false).answer else { return .None }
     parse_quantity(raw)
 }
@@ -381,6 +444,7 @@ pub fn Link.chain(l: Link) -> Chain { l.chain.clone() }
 /// transaction is open. The wallet still has to switch, so check `on_right_chain` afterwards.
 pub fn Link.use_chain(mut l: Link, c: Chain) {
     if l.is_busy() || l.chain == c { return }
+    know(mut l, c)
     l.chain = c.clone()
     l.now = .None
     l.seal = .None
@@ -604,7 +668,12 @@ fn answer(mut l: Link, id: u64, ok: bool, v: std.json.Value) {
     for i in 0..l.pending.len() { if l.pending[i].id == id { at = .Some(i) } }
     let .Some(i) = at else { return }
     let found: Option<Pending> = try l.pending.remove(i)
-    let .Some(p) = found else { return }
+    let .Some(first) = found else { return }
+    let p = move first
+    if !ok && p.call.via == "rpc" && is_outage(v) {
+        let .Some(kept) = reroute(mut l, move p) else { return }
+        p = move kept
+    }
     match p.ask {
         .Slot { key } => for i in 0..l.slots.len() {
             if l.slots[i].key != key { continue }
@@ -694,7 +763,7 @@ fn add_form(c: Chain) -> str {
     w.key("symbol"); w.str(c.symbol)
     w.key("decimals"); w.u64(18)
     w.end_object()
-    w.key("rpcUrls"); w.begin_array(); w.str(c.rpc); w.end_array()
+    w.key("rpcUrls"); w.begin_array(); for r in c.rpcs() { w.str(r) }; w.end_array()
     if !c.explorer.is_empty() { w.key("blockExplorerUrls"); w.begin_array(); w.str(c.explorer); w.end_array() }
     w.end_object()
     w.end_array()

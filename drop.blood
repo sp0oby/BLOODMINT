@@ -19,9 +19,10 @@ pub fn drop() -> Drop {
         // around its edge. Or write one color, such as "#ffffff". The words turn black or white to match.
         color: "art",
 
-        // This RPC is public and rate limited: use your own for a real mint.
-        chain: blood3.ethereum("https://ethereum-rpc.publicnode.com"),
-        // Testing:    blood3.sepolia("https://ethereum-sepolia-rpc.publicnode.com"),
+        // These RPCs are public and rate limited: put your own first for a real mint. If it stops answering, the
+        // page moves to the next one.
+        chain: blood3.ethereum("https://ethereum-rpc.publicnode.com").backed_by(["https://eth.drpc.org"]),
+        // Testing:    blood3.sepolia("https://ethereum-sepolia-rpc.publicnode.com").backed_by(["https://sepolia.drpc.org"]),
         // Any other:  blood3.Chain { id: 8453, name: "Base", rpc: "https://mainnet.base.org", explorer: "https://basescan.org", symbol: "ETH" },
 
         // After a mint, the page shows people what they got. It reads the token's metadata through these

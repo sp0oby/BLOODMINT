@@ -112,7 +112,7 @@ fn advance<P: Page + std.Storable>(mut s: Session<P>, msg: std.json.Value) -> st
         w.key("id"); w.u64(c.id)
         w.key("via"); w.str(c.via)
         w.key("wallet"); w.str(s.link.chosen)
-        w.key("rpc"); w.str(c.rpc)
+        w.key("rpc"); w.str(live_rpc(s.link, c.rpc))
         w.key("method"); w.str(c.method)
         w.key("params"); w.raw(c.params) ?? w.null()
         w.end_object()

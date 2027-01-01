@@ -12,6 +12,42 @@ pub struct Piece {
     /// A web address, a path on this site, or a checked `data:image/` address.
     image: str,
     traits: Vec<Trait>,
+    /// A video, sound, 3D model or page, as a web address. Empty if it's only a picture.
+    animation: str = "",
+}
+
+/// What a piece's `animation` is.
+@derive(Copy, Eq, Show)
+pub enum Media { Still, Video, Sound, Model, Other }
+
+pub fn Piece.media(p: Piece) -> Media {
+    if p.animation.is_empty() { return .Still }
+    let path = std.text.ascii_lower_str(p.animation)
+    for cut in ["?", "#"] { let at: Option<u64> = try path.find(cut); if at is .Some(n) { path = path[0..n].clone() } }
+    for end in [".mp4", ".webm", ".mov", ".m4v", ".ogv"] { if path.ends_with(end) { return .Video } }
+    for end in [".mp3", ".wav", ".ogg", ".oga", ".m4a", ".flac"] { if path.ends_with(end) { return .Sound } }
+    for end in [".glb", ".gltf", ".usdz"] { if path.ends_with(end) { return .Model } }
+    .Other
+}
+
+/// The piece the way it's meant to be seen: a video plays, sound gets a player under the picture, and
+/// anything else shows its picture. Link to `animation` for a model or a page.
+pub fn Piece.show(p: Piece) -> html.Html {
+    match p.media() {
+        .Video => if p.image.starts_with("data:") || p.image.is_empty() { html"<video src='${p.animation}' aria-label='${p.name}' autoplay loop muted playsinline controls></video>" }
+            else { html"<video src='${p.animation}' poster='${p.image}' aria-label='${p.name}' autoplay loop muted playsinline controls></video>" },
+        .Sound => html"${p.picture()}<audio src='${p.animation}' controls></audio>",
+        _ => p.picture(),
+    }
+}
+
+/// An ERC-1155 address with the token's number in place of `{id}`, written the way the standard asks: 64
+/// hex digits. Addresses without `{id}` come back unchanged.
+pub fn fill_id(uri: str, id: uint.U256) -> str {
+    if !uri.contains("{id}") { return uri.clone() }
+    let digits = ""
+    for b in id.to_hex_bytes() { digits.push_byte(b) }
+    uri.replace("{id}", digits)
 }
 
 /// Where a browser can fetch `uri`. `ipfs://` goes through `gateway`, such as `https://ipfs.io`.
@@ -60,7 +96,10 @@ pub fn read_piece(json: str, gateway: str) -> Option<Piece> {
     let found = text_at(v, "image")
     if found.is_empty() { found = text_at(v, "image_url") }
     let image = if std.text.ascii_lower_str(found[0..std.num.min(found.len(), 5)].clone()) == "data:" { safe_icon(found, 4_000_000) } else { web_address(found, gateway) }
-    if image.is_empty() { return .None }
+    let moving = text_at(v, "animation_url")
+    let animation = if moving.is_empty() || std.text.ascii_lower_str(moving[0..std.num.min(moving.len(), 5)].clone()) == "data:" { "" } else { web_address(moving, gateway) }
+    // Some pieces are only a video.
+    if image.is_empty() && animation.is_empty() { return .None }
     let traits: Vec<Trait> = []
     let list = v.get_view("attributes")
     if list is .Some(all) {
@@ -73,7 +112,7 @@ pub fn read_piece(json: str, gateway: str) -> Option<Piece> {
             }
         }
     }
-    .Some(Piece { name: text_at(v, "name"), image, traits })
+    .Some(Piece { name: text_at(v, "name"), image, traits, animation })
 }
 
 /// The token behind a `tokenURI`, once it has loaded. The site's `allow` list must name the gateway.
@@ -103,9 +142,17 @@ pub fn Link.piece_from(mut l: Link, uri: str, gateways: Vec<str>) -> Option<Piec
     .None
 }
 
+/// `piece_from` for an ERC-1155 token. The number goes in for `{id}` everywhere, as the standard asks.
+pub fn Link.piece_of(mut l: Link, uri: str, id: uint.U256, gateways: Vec<str>) -> Option<Piece> {
+    let .Some(p) = l.piece_from(fill_id(uri, id), gateways) else { return .None }
+    .Some(Piece { name: fill_id(p.name, id), image: fill_id(p.image, id), animation: fill_id(p.animation, id), traits: p.traits.clone() })
+}
+
 /// The picture, as an `img`.
 pub fn Piece.picture(p: Piece) -> html.Html {
     if p.image.starts_with("data:") { return inert_image(p.image, p.name) }
+    // A piece that's only a video shows its first frame.
+    if p.image.is_empty() { return if p.media() == .Video { html"<video src='${p.animation}' aria-label='${p.name}' preload='metadata' muted playsinline></video>" } else { html.Html.empty() } }
     html"<img src='${p.image}' alt='${p.name}' decoding='async'>"
 }
 
