@@ -19,7 +19,13 @@
 
 Fork it, edit one file, and get a static mint page you can host anywhere. The page, its style and its settings are all Blood: no HTML, CSS or JavaScript files, and no npm.
 
-![The test art as an uncut sheet, next to the mint panel](docs/page.png)
+![Someone connects a wallet, mints four pieces, and sees them take over the page](docs/mint.gif)
+
+| The gallery, for visitors | The owner page, for you |
+| --- | --- |
+| ![Every piece, with a filter for each trait](docs/gallery.png) | ![Open the sale, set prices, reveal the art](docs/running.png) |
+
+![The page on a phone: the art, the mint button, and the piece that was minted](docs/phone.png)
 
 ## What's inside
 
@@ -247,8 +253,6 @@ Your contract needs the address of your metadata folder. In BloodLips, `blood ru
 The page reads the art through the `gateways` in `drop.blood`, and moves on when one doesn't answer. Those are public and can be slow or turn visitors away, so put your IPFS service's own gateway first for a real mint.
 
 ### 6. Add the gallery
-
-![The gallery, with a filter for each trait](docs/gallery.png)
 
 Once the art is revealed, people can look through the whole collection, filter it by trait, and sort it by rarity. Copy `build/gallery.json` from BloodLips next to `drop.blood`, write its name there, then build and upload again:
 
