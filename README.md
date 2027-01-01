@@ -14,7 +14,7 @@
 </div>
 
 > [!WARNING]
-> **BloodMint is early (`0.3.1`) and will change, with no backward compatibility before `1.0`.**
+> **BloodMint is early (`0.3.2`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. Neither the page nor the sample contract is audited. Try your whole mint on a testnet first.
 
 Fork it, edit one file, and get a static mint page you can host anywhere. The page, its style and its settings are all Blood: no HTML, CSS or JavaScript files, and no npm.
@@ -31,7 +31,7 @@ Fork it, edit one file, and get a static mint page you can host anywhere. The pa
 - **Wallets on a phone.** Add a free WalletConnect project ID and people can scan a code, or jump to their wallet app.
 - **Your pieces.** Anyone who connects can see every piece they own, not just the ones they minted a moment ago.
 - **No surprises on price.** The network fee shows before the wallet opens, and ENS names show in place of addresses.
-- **A locked-down page.** Its security policy lets it contact your RPC, your IPFS gateway, and WalletConnect if you turn it on. Nothing else.
+- **A locked-down page.** Its security policy lets it contact your RPC, your IPFS gateways, and WalletConnect if you turn it on. Nothing else.
 - **No keys.** The wallet does all the signing.
 - **The art is the design.** Your pieces sit edge to edge like an uncut sheet of prints. Click one and it fills the sheet, and the panel turns its strongest color. Swap the images and the whole page changes.
 - **Any EVM chain.** Ethereum is the default. Another chain is one line.
@@ -184,7 +184,7 @@ Keep the `/` at the end. The contract adds the token's number and `.json`.
 
 **When to do it is up to you.** Set it before the mint and people see their piece right away, but anyone can also look through the whole collection first and pick their moment. Set it after the mint and it's a reveal: until then, the page says the art is still under wraps. `lockMetadata()` stops the address from ever changing again.
 
-The page reads the art through the `gateway` in `drop.blood`. The public one can be slow, so use the one from your IPFS service for a real mint.
+The page reads the art through the `gateways` in `drop.blood`, and moves on when one doesn't answer. Those are public and can be slow or turn visitors away, so put your IPFS service's own gateway first for a real mint.
 
 ### 4. Set the allowlist
 
@@ -249,7 +249,7 @@ Then run `blood check`. If a name differs from the sample contract, it points at
 | `demo.blood` | The pretend chain and wallet, also used by the tests |
 | `nft/nft.blood` | The contract as typed Blood functions, made from its ABI |
 | `main.blood`, `settings.blood`, `color.blood` | The commands, the checks, and the colors picked from the art |
-| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.3.1`, the library that talks to wallets and the chain |
+| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.3.2`, the library that talks to wallets and the chain |
 
 Browsers only let JavaScript talk to wallets, so the finished site has one script of about 150 lines. It comes from Blood3, carries messages and makes no decisions.
 
@@ -272,6 +272,10 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 No code is copied from other Blood projects.
 
 ## Changelog
+
+**0.3.2**
+
+- The art loads through several IPFS gateways, so one that's slow or blocks visitors doesn't leave blanks. `gateway` in `drop.blood` is now the list `gateways`.
 
 **0.3.1**
 

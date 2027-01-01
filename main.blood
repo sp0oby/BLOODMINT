@@ -25,6 +25,8 @@ fn check(d: Drop) needs { std.sys.Fs, std.sys.Stdio } fails { blood3.kit.Problem
 }
 
 fn build(d: Drop) needs { std.sys.Fs, std.sys.Process } fails { blood3.kit.Problem } {
+    let allow = d.gateways.clone()
+    if !d.walletconnect.is_empty() { allow.push(blood3.RELAY.clone()) }
     let inks: Vec<Ink> = []
     let last = ""
     let assets: Vec<blood3.kit.Asset> = [
@@ -45,7 +47,7 @@ fn build(d: Drop) needs { std.sys.Fs, std.sys.Process } fails { blood3.kit.Probl
         icon: "art/${d.art[0]}", preview: "art/${d.art[0]}",
         chain: d.chain.clone(),
         body: blood3.first_view(Mint.new(), d.chain),
-        allow: if d.walletconnect.is_empty() { [d.gateway.clone()] } else { [d.gateway.clone(), blood3.RELAY.clone()] },
+        allow: move allow,
         css: css(d.name, inks),
         assets: move assets,
     })?

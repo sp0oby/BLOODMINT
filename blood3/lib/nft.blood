@@ -77,11 +77,22 @@ pub fn read_piece(json: str, gateway: str) -> Option<Piece> {
 }
 
 /// The token behind a `tokenURI`, once it has loaded. The site's `allow` list must name the gateway.
-pub fn Link.piece(mut l: Link, uri: str, gateway: str) -> Option<Piece> {
+pub fn Link.piece(mut l: Link, uri: str, gateway: str) -> Option<Piece> { l.piece_from(uri, [gateway.clone()]) }
+
+/// `piece`, trying each gateway in turn. Public ones are often slow, or turn visitors away.
+pub fn Link.piece_from(mut l: Link, uri: str, gateways: Vec<str>) -> Option<Piece> {
     if uri.trim().is_empty() { return .None }
-    if inline_json(uri) is .Some(json) { return read_piece(json, gateway) }
-    let .Some(json) = l.file(web_address(uri, gateway)) else { return .None }
-    read_piece(json, gateway)
+    if inline_json(uri) is .Some(json) { return read_piece(json, if gateways.is_empty() { "" } else { gateways[0].clone() }) }
+    let last = ""
+    for g in gateways {
+        let address = web_address(uri, g)
+        // Only ipfs:// addresses change with the gateway.
+        if address == last { break }
+        last = address.clone()
+        let seen = look_at(mut l, "file", "", address, "[]", true)
+        if seen.answer is .Some(json) { if read_piece(json, g) is .Some(p) { return .Some(p.clone()) } } else if !seen.failed { return .None }
+    }
+    .None
 }
 
 /// The picture, as an `img`.

@@ -1,6 +1,6 @@
 /// The tools around a Blood3 page: make typed contracts, build the site, serve it.
 Package {
     name: "blood3.kit"
-    version: "0.3.1"
+    version: "0.3.2"
     deps: [Dep { name: "blood3" }, Dep { name: "html", source: .Blood }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
 }

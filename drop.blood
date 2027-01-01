@@ -24,9 +24,10 @@ pub fn drop() -> Drop {
         // Testing:    blood3.sepolia("https://ethereum-sepolia-rpc.publicnode.com"),
         // Any other:  blood3.Chain { id: 8453, name: "Base", rpc: "https://mainnet.base.org", explorer: "https://basescan.org", symbol: "ETH" },
 
-        // After a mint, the page shows people what they got. It reads the token's metadata through this IPFS
-        // gateway. For metadata on your own server, write that server's address instead.
-        gateway: "https://ipfs.io",
+        // After a mint, the page shows people what they got. It reads the token's metadata through these
+        // IPFS gateways, and moves to the next one when one doesn't answer. They're public and can be slow: for a
+        // real mint, put your IPFS service's own gateway first. For metadata on your own server, write its address.
+        gateways: ["https://gateway.pinata.cloud", "https://ipfs.io", "https://dweb.link"],
 
         // The block your contract was deployed in. With it, people can look at every piece they own, not just
         // the ones they minted a moment ago. 0 turns that off.

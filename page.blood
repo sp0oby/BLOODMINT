@@ -234,7 +234,7 @@ impl blood3.Page for Mint {
                 for id in mine {
                     let .Some(uri) = link.get(d.nft().token_uri(id)) else { continue }
                     if uri.is_empty() { secret = true }
-                    if link.piece(uri, d.gateway) is .Some(piece) { fresh.push(piece.clone()) }
+                    if link.piece_from(uri, d.gateways) is .Some(piece) { fresh.push(piece.clone()) }
                 }
                 let ids = html.each(mine, { id => html"<li>#${"$id"}</li>" })
                 let more = html.Html.empty()
@@ -296,7 +296,7 @@ impl blood3.Page for Mint {
                 let figure = html"<figure class='blank'><span>#${"$id"}</span></figure>"
                 if link.get(d.nft().token_uri(id)) is .Some(uri) {
                     if uri.is_empty() { waiting = "The art is still under wraps. It shows once it's revealed." }
-                    else if link.piece(uri, d.gateway) is .Some(piece) { figure = html"<figure>${piece.picture()}<figcaption>#${"$id"}</figcaption></figure>" }
+                    else if link.piece_from(uri, d.gateways) is .Some(piece) { figure = html"<figure>${piece.picture()}<figcaption>#${"$id"}</figcaption></figure>" }
                     else { waiting = "Fetching the art. A new upload can take a minute." }
                 }
                 pictures = html"$pictures$figure"
