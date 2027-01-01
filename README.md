@@ -14,7 +14,7 @@
 </div>
 
 > [!WARNING]
-> **BloodMint is early (`0.4.0`) and will change, with no backward compatibility before `1.0`.**
+> **BloodMint is early (`0.4.1`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. Neither the page nor the sample contract is audited. Try your whole mint on a testnet first.
 
 Fork it, edit one file, and get a static mint page you can host anywhere. The page, its style and its settings are all Blood: no HTML, CSS or JavaScript files, and no npm.
@@ -151,12 +151,14 @@ cd contracts
 forge install OpenZeppelin/openzeppelin-contracts@v5.6.1 foundry-rs/forge-std --no-git
 forge test
 cast wallet import deployer --interactive
-forge script script/Deploy.s.sol --rpc-url YOUR_RPC --account deployer --sender YOUR_ADDRESS --broadcast -g 900
+forge script script/Deploy.s.sol --rpc-url YOUR_RPC --account deployer --sender YOUR_ADDRESS --broadcast -g 900 --slow
 ```
 
 `cast wallet import` asks for your private key and a password, and keeps the key encrypted on your computer. Later commands ask for that password.
 
-`-g 900` raises the gas limit. Ethereum's Glamsterdam upgrade charges more for new storage, and Foundry 1.7.1 still guesses by the old rules, so without it a deploy can run out of gas. You pay for the gas that's used, not the limit. On Sepolia, which has the upgrade, deploying an earlier and slightly smaller version used 12.0 million gas. Under the old rules, this one uses 2.1 million.
+`-g 900` raises the gas limit. Ethereum's Glamsterdam upgrade charges more for new storage, and Foundry 1.7.1 still guesses by the old rules, so without it a deploy can run out of gas. You pay for the gas that's used, not the limit. On Sepolia, which has the upgrade, this contract used 14.3 million gas. Under the old rules it used 2.1 million.
+
+`--slow` waits for each step before sending the next. Without it, an account that's been upgraded to a smart account, as MetaMask offers to do, gets "in-flight transaction limit reached". If that happens, the contract is there but its prices aren't set, and a price of 0 means free. Before you open the mint, set them with [the owner commands](#other-things-the-owner-can-do) below.
 
 Use a testnet first. To use a contract of your own, see [Bring your own contract](#bring-your-own-contract).
 
@@ -286,6 +288,10 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 No code is copied from other Blood projects.
 
 ## Changelog
+
+**0.4.1**
+
+- The deploy command works from smart accounts.
 
 **0.4.0**
 
