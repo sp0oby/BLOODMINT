@@ -37,6 +37,13 @@ pub fn drop() -> Drop {
         // phone. Allow only your own domain there. Empty turns it off.
         walletconnect: "",
 
+        // Lines people can open to read more. Write your own, or leave the list empty.
+        notes: [
+            Note { title: "What do I get?", text: "One print from the edition, as an NFT in your wallet. Say here what owning one means: the license, the file, a physical print." },
+            Note { title: "How does the mint work?", text: "Connect a wallet, pick how many, and confirm. You pay the price plus a network fee, and your piece shows up here." },
+            Note { title: "Who made this?", text: "Introduce yourself, and link to your work." },
+        ],
+
         // "contract" points at your contract on the explorer.
         links: [
             Link { label: "Contract", to: "contract" },

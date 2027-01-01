@@ -17,6 +17,8 @@ This is an NFT mint page written in Blood, forked from BloodMint. The person you
 | Fonts, text size, corners, gaps, which side the art is on, all CSS | `look.blood` |
 | What's on the page, its order, button text, messages | `view`, `button` and `help` in `page.blood` |
 | The contract's functions | Generated. Run `binder.main`, don't edit `nft/nft.blood` |
+| The lines people can open | `notes` in `drop.blood` |
+| The numbers and the color strip | `facts`, `phases` and `latest` in `page.blood` |
 | Connecting a phone | `walletconnect` in `drop.blood`, and where `link.pairing()` is used in `view` |
 | What people see after they mint | `.Done` in `view` in `page.blood`, and `.fresh` in `look.blood` |
 | The library | Leave `blood3/` alone |

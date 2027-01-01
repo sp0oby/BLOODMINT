@@ -2,13 +2,17 @@
 pragma solidity ^0.8.24;
 
 import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
+import {ERC2981} from "@openzeppelin/contracts/token/common/ERC2981.sol";
+import {IERC165} from "@openzeppelin/contracts/interfaces/IERC165.sol";
+import {IERC4906} from "@openzeppelin/contracts/interfaces/IERC4906.sol";
 import {Ownable, Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 
 /// Sample contract for the mint page: an allowlist phase, a public phase and a limit per wallet.
-/// It is not audited.
-contract Mint is ERC721, Ownable2Step {
+/// Marketplaces get the collection's details (ERC-7572), its royalty (ERC-2981) and a nudge to look again when
+/// the art is revealed (ERC-4906). It is not audited.
+contract Mint is ERC721, ERC2981, IERC4906, Ownable2Step {
     enum Phase { Closed, Allowlist, Public }
 
     error PhaseClosed();
@@ -18,6 +22,7 @@ contract Mint is ERC721, Ownable2Step {
     error WrongPrice();
     error ZeroQuantity();
     error Locked();
+    error NothingToLock();
 
     uint256 public immutable maxSupply;
     uint256 public immutable maxPerWallet;
@@ -32,8 +37,11 @@ contract Mint is ERC721, Ownable2Step {
     bool public metadataLocked;
     mapping(address => uint256) public minted;
     string private base;
+    string private hidden;
+    string private collection;
 
     event PhaseSet(Phase phase);
+    event ContractURIUpdated();
 
     constructor(
         string memory name_,
@@ -79,7 +87,17 @@ contract Mint is ERC721, Ownable2Step {
 
     function tokenURI(uint256 id) public view override returns (string memory) {
         string memory uri = super.tokenURI(id);
-        return bytes(uri).length == 0 ? "" : string.concat(uri, ".json");
+        return bytes(uri).length == 0 ? hidden : string.concat(uri, ".json");
+    }
+
+    /// The collection's name, picture and links. BloodLips puts collection.json next to the tokens' files.
+    function contractURI() external view returns (string memory) {
+        if (bytes(collection).length != 0) return collection;
+        return bytes(base).length == 0 ? "" : string.concat(base, "collection.json");
+    }
+
+    function supportsInterface(bytes4 id) public view override(ERC721, ERC2981, IERC165) returns (bool) {
+        return id == bytes4(0x49064906) || super.supportsInterface(id);
     }
 
     function _baseURI() internal view override returns (string memory) {
@@ -104,9 +122,31 @@ contract Mint is ERC721, Ownable2Step {
     function setBaseURI(string calldata uri) external onlyOwner {
         if (metadataLocked) revert Locked();
         base = uri;
+        emit BatchMetadataUpdate(0, type(uint256).max);
+        emit ContractURIUpdated();
+    }
+
+    /// One file every token points at until the base URI is set.
+    function setHiddenURI(string calldata uri) external onlyOwner {
+        if (metadataLocked) revert Locked();
+        hidden = uri;
+        emit BatchMetadataUpdate(0, type(uint256).max);
+    }
+
+    /// Only needed if collection.json isn't in the base folder, or you want it up before the reveal.
+    function setContractURI(string calldata uri) external onlyOwner {
+        collection = uri;
+        emit ContractURIUpdated();
+    }
+
+    /// What marketplaces are asked to pay on each sale: 500 is 5%. They decide whether to.
+    function setRoyalty(address to, uint96 hundredths) external onlyOwner {
+        if (hundredths == 0) _deleteDefaultRoyalty();
+        else _setDefaultRoyalty(to, hundredths);
     }
 
     function lockMetadata() external onlyOwner {
+        if (bytes(base).length == 0) revert NothingToLock();
         metadataLocked = true;
     }
 

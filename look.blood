@@ -66,15 +66,36 @@ main { display: flex; min-height: 100dvh; }
 
 /* The words. */
 .panel { flex: 1; min-width: 360px; container-type: inline-size; }
-.words { display: flex; flex-direction: column; justify-content: space-between; gap: $EDGE; min-height: 100dvh; padding: $EDGE; }
+.words { display: flex; flex-direction: column; gap: $EDGE; min-height: 100dvh; padding: $EDGE; font-size: clamp(1em, 2.5cqi, 1.3em); }
 h1 { margin: -.06em 0 .16em -.02em; font: 400 ${name_size(name)}cqi/.95 $NAME_FONT; text-wrap: balance; overflow-wrap: anywhere; }
 header p { max-width: 30em; }
 header p + p { margin-top: .6em; }
 
-.facts p { min-height: 1.35em; }
-.bar { height: 8px; margin: 8px 0 12px; background: color-mix(in srgb, currentColor 22%, transparent); }
-.bar rect { fill: currentColor; }
-.bar svg { display: block; width: 100%; height: 100%; }
+/* Lines that open. */
+.notes li { border-top: 2px solid; }
+.notes li:last-child { border-bottom: 2px solid; }
+.notes button { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 48px; text-align: left; font-weight: 600; }
+.notes svg { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; transition: transform .18s; }
+.notes .open svg { transform: rotate(45deg); }
+.notes p { padding: 0 2em 16px 0; max-width: 34em; }
+
+/* The mint stays in view while the lines above it scroll. */
+@media (min-width: 861px) and (min-aspect-ratio: 1/1) and (min-height: 620px) {
+  .words { padding-bottom: 0; }
+  .words > section { position: sticky; bottom: 0; padding: 12px 0 $EDGE; background: var(--panel, #fff); transition: background .25s; }
+}
+
+/* The job ticket: a strip of the art's own colors that inks up as the edition sells, then the numbers. */
+.words > section { margin-top: auto; }
+.bar { position: relative; display: flex; height: 26px; border: 2px solid; margin-bottom: 6px; }
+.bar i { flex: 1; }
+.bar svg { position: absolute; width: 100%; height: 100%; }
+.bare { fill: #fff; }
+.facts dl > div { display: grid; grid-template-columns: 6em 1fr; min-height: 1.9em; align-items: center; border-bottom: 1px solid color-mix(in srgb, currentColor 35%, transparent); }
+.facts dd { display: flex; justify-content: space-between; gap: .6em; white-space: nowrap; }
+.facts .now { font-weight: 700; }
+main:is([data-status="Checking"], [data-status="Signing"], [data-status="Sent"]) .bare { animation: run 1.4s steps(9) infinite alternate; }
+@keyframes run { from { transform: translateX(0); } to { transform: translateX(100%); } }
 
 /* The button and what sits around it. */
 .mint { margin-top: $EDGE; }
@@ -135,12 +156,13 @@ header p + p { margin-top: .6em; }
 .ids ~ * { margin-bottom: 14px; }
 .mint dl div { display: grid; grid-template-columns: 8em 1fr; }
 @keyframes land { from { transform: translateY(-100%); } }
-@media (prefers-reduced-motion: reduce) { .piece.open, .fresh figure { animation: none; } body { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .piece.open, .fresh figure, .bare { animation: none !important; } body, .notes svg, .words > section { transition: none; } }
 
 @media (max-width: 860px), (max-aspect-ratio: 1/1) {
   main { flex-direction: column; }
   .panel { min-width: 0; }
   .words { min-height: 0; padding: 20px; }
+  .notes { order: 1; }
   .sheet { order: -1; position: relative; width: 100%; }
   .press { min-height: 60px; }
 }
@@ -148,6 +170,9 @@ header p + p { margin-top: .6em; }
 """)
     for i in 0..inks.len() {
         out.push(":root:has(main[data-piece=\"$i\"]) { --panel: ${inks[i].panel}; --ink: ${readable_on(inks[i].panel)}; }\n")
+        out.push(".ink-$i { background: ${inks[i].panel}; }\n")
+        // Moving over a piece tries its color on.
+        out.push("@media (hover: hover) { :root:has(.piece[data-value=\"$i\"]:hover) { --panel: ${inks[i].panel}; --ink: ${readable_on(inks[i].panel)}; } }\n")
         let x = if cols == 1 { 0 } else { (i % cols) * 100 / (cols - 1) }
         let y = if rows == 1 { 0 } else { (i / cols) * 100 / (rows - 1) }
         out.push(".piece[data-value=\"$i\"] { --paper: ${inks[i].paper}; transform-origin: $x% $y%; }\n")

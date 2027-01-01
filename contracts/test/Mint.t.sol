@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
+import {IERC4906} from "@openzeppelin/contracts/interfaces/IERC4906.sol";
 import {Mint} from "../src/Mint.sol";
 
 contract MintTest is Test {
@@ -131,6 +132,12 @@ contract MintTest is Test {
         vm.expectRevert();
         drop.lockMetadata();
         vm.expectRevert();
+        drop.setHiddenURI("x");
+        vm.expectRevert();
+        drop.setContractURI("x");
+        vm.expectRevert();
+        drop.setRoyalty(ana, 1);
+        vm.expectRevert();
         drop.reserve(ana, 1);
         vm.expectRevert();
         drop.withdraw(payable(ana));
@@ -139,11 +146,48 @@ contract MintTest is Test {
     function test_metadata() public {
         drop.reserve(bo, 1);
         assertEq(drop.tokenURI(1), "");
+        vm.expectRevert(Mint.NothingToLock.selector);
+        drop.lockMetadata();
+        drop.setHiddenURI("ipfs://hidden.json");
+        assertEq(drop.tokenURI(1), "ipfs://hidden.json");
+        vm.expectEmit();
+        emit IERC4906.BatchMetadataUpdate(0, type(uint256).max);
+        vm.expectEmit();
+        emit Mint.ContractURIUpdated();
         drop.setBaseURI("ipfs://cid/");
         assertEq(drop.tokenURI(1), "ipfs://cid/1.json");
         drop.lockMetadata();
         vm.expectRevert(Mint.Locked.selector);
         drop.setBaseURI("ipfs://other/");
+    }
+
+    function test_collectionInfo() public {
+        assertEq(drop.contractURI(), "");
+        drop.setBaseURI("ipfs://cid/");
+        assertEq(drop.contractURI(), "ipfs://cid/collection.json");
+        drop.setContractURI("ipfs://own.json");
+        assertEq(drop.contractURI(), "ipfs://own.json");
+    }
+
+    function test_royalty() public {
+        drop.reserve(bo, 1);
+        drop.setRoyalty(ana, 500);
+        (address to, uint256 amount) = drop.royaltyInfo(1, 2 ether);
+        assertEq(to, ana);
+        assertEq(amount, 0.1 ether);
+        drop.setRoyalty(ana, 0);
+        (, amount) = drop.royaltyInfo(1, 2 ether);
+        assertEq(amount, 0);
+        vm.expectRevert();
+        drop.setRoyalty(ana, 10_001);
+    }
+
+    function test_interfaces() public view {
+        assertTrue(drop.supportsInterface(0x80ac58cd)); // ERC-721
+        assertTrue(drop.supportsInterface(0x5b5e139f)); // its metadata
+        assertTrue(drop.supportsInterface(0x2a55205a)); // ERC-2981
+        assertTrue(drop.supportsInterface(0x49064906)); // ERC-4906
+        assertFalse(drop.supportsInterface(0xffffffff));
     }
 
     function test_withdraw() public {

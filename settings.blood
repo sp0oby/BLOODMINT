@@ -4,6 +4,10 @@ namespace bloodmint
 @derive(Eq, Show)
 pub struct Link { label: str, to: str }
 
+/// A line people can open to read more.
+@derive(Eq, Show)
+pub struct Note { title: str, text: str }
+
 @derive(Eq, Show)
 pub struct Drop {
     name: str,
@@ -17,6 +21,7 @@ pub struct Drop {
     gateways: Vec<str>,
     first_block: u64,
     walletconnect: str,
+    notes: Vec<Note>,
     links: Vec<Link>,
 }
 
@@ -51,6 +56,7 @@ pub fn Drop.problem(d: Drop) -> Option<str> {
     if d.gateways.is_empty() { return .Some("gateways needs at least one address") }
     for g in d.gateways { if !blood3.kit.is_web_address(g) { return .Some("the gateway \"$g\" must be a full https:// address") } }
     for i in 0..d.walletconnect.len() { let b = d.walletconnect.byte(i); if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'z') { return .Some("walletconnect \"${d.walletconnect}\" isn't a project ID") } }
+    for n in d.notes { if n.title.is_empty() || n.text.is_empty() { return .Some("every note needs a title and some text") } }
     for l in d.links { if l.to != "contract" && !blood3.kit.is_web_address(l.to) { return .Some("the link \"${l.to}\" must be a full https:// address") } }
     .None
 }

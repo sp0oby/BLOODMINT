@@ -14,7 +14,7 @@
 </div>
 
 > [!WARNING]
-> **BloodMint is early (`0.3.2`) and will change, with no backward compatibility before `1.0`.**
+> **BloodMint is early (`0.4.0`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. Neither the page nor the sample contract is audited. Try your whole mint on a testnet first.
 
 Fork it, edit one file, and get a static mint page you can host anywhere. The page, its style and its settings are all Blood: no HTML, CSS or JavaScript files, and no npm.
@@ -33,7 +33,9 @@ Fork it, edit one file, and get a static mint page you can host anywhere. The pa
 - **No surprises on price.** The network fee shows before the wallet opens, and ENS names show in place of addresses.
 - **A locked-down page.** Its security policy lets it contact your RPC, your IPFS gateways, and WalletConnect if you turn it on. Nothing else.
 - **No keys.** The wallet does all the signing.
-- **The art is the design.** Your pieces sit edge to edge like an uncut sheet of prints. Click one and it fills the sheet, and the panel turns its strongest color. Swap the images and the whole page changes.
+- **The art is the design.** Your pieces sit edge to edge like an uncut sheet of prints. Move over one and the panel takes its strongest color. Click it and it fills the sheet. The progress bar is a printer's strip made from the same colors, so when you swap the images, the whole page changes.
+- **Room for your story.** A few lines people can open, for what they get, who you are, or the license.
+- **Ready for marketplaces.** The sample contract gives them your collection's details and royalty, and tells them to look again when you reveal the art.
 - **Any EVM chain.** Ethereum is the default. Another chain is one line.
 
 ## Quick start
@@ -105,6 +107,7 @@ name: "My Collection",
 description: "One sentence about it.",
 art: ["cover.png", "blue.png", "gold.png"],   // files in art/
 color: "art",                                 // or "paper", or a color like "#ffffff"
+notes: [Note { title: "What do I get?", text: "..." }],
 ```
 
 **2. Your look.** The quick changes are at the top of [`look.blood`](look.blood):
@@ -141,7 +144,7 @@ If you need art first, [BloodLips](https://github.com/sp0oby/BLOODLIPS) turns la
 
 ### 1. Deploy a contract
 
-`contracts/` has a small ERC-721 built on OpenZeppelin, with an allowlist phase, a public phase and a limit per wallet. Edit the name, supply, prices and limit in `contracts/script/Deploy.s.sol`. If your art came from BloodLips, paste the hash from `build/provenance.txt` there too, with `0x` in front. Then, with [Foundry](https://getfoundry.sh):
+`contracts/` has a small ERC-721 built on OpenZeppelin, with an allowlist phase, a public phase and a limit per wallet. Edit the name, supply, prices, limit and royalty in `contracts/script/Deploy.s.sol`. If your art came from BloodLips, paste the hash from `build/provenance.txt` there too, with `0x` in front. Then, with [Foundry](https://getfoundry.sh):
 
 ```sh
 cd contracts
@@ -153,7 +156,7 @@ forge script script/Deploy.s.sol --rpc-url YOUR_RPC --account deployer --sender 
 
 `cast wallet import` asks for your private key and a password, and keeps the key encrypted on your computer. Later commands ask for that password.
 
-`-g 900` raises the gas limit. Ethereum's Glamsterdam upgrade charges more for new storage, and Foundry 1.7.1 still guesses by the old rules, so without it a deploy can run out of gas. You pay for the gas that's used, not the limit. On Sepolia, which has the upgrade, this deploy used 12.0 million gas. Under the old rules it used 1.7 million.
+`-g 900` raises the gas limit. Ethereum's Glamsterdam upgrade charges more for new storage, and Foundry 1.7.1 still guesses by the old rules, so without it a deploy can run out of gas. You pay for the gas that's used, not the limit. On Sepolia, which has the upgrade, deploying an earlier and slightly smaller version used 12.0 million gas. Under the old rules, this one uses 2.1 million.
 
 Use a testnet first. To use a contract of your own, see [Bring your own contract](#bring-your-own-contract).
 
@@ -180,9 +183,17 @@ Your contract needs the address of your metadata folder. In BloodLips, `blood ru
 cast send CONTRACT "setBaseURI(string)" "ipfs://YOUR_JSON_FOLDER/" --rpc-url YOUR_RPC --account deployer
 ```
 
-Keep the `/` at the end. The contract adds the token's number and `.json`.
+Keep the `/` at the end. The contract adds the token's number and `.json`. It also finds `collection.json` there, which BloodLips makes, so marketplaces get your collection's name, picture and links.
 
-**When to do it is up to you.** Set it before the mint and people see their piece right away, but anyone can also look through the whole collection first and pick their moment. Set it after the mint and it's a reveal: until then, the page says the art is still under wraps. `lockMetadata()` stops the address from ever changing again.
+**When to do it is up to you.** Set it before the mint and people see their piece right away, but anyone can also look through the whole collection first and pick their moment. Set it after the mint and it's a reveal: until then, the page says the art is still under wraps. When you set it, the contract tells marketplaces to refresh.
+
+**While the art is hidden,** you can give every piece the same stand-in. Upload a picture, then a small file like this, and pass its address to `setHiddenURI`:
+
+```json
+{ "name": "Still at the printer", "description": "The art is revealed after the mint.", "image": "ipfs://YOUR_PICTURE" }
+```
+
+`lockMetadata()` stops the art from ever changing again.
 
 The page reads the art through the `gateways` in `drop.blood`, and moves on when one doesn't answer. Those are public and can be slow or turn visitors away, so put your IPFS service's own gateway first for a real mint.
 
@@ -226,7 +237,10 @@ They all go through `cast send CONTRACT ... --rpc-url YOUR_RPC --account deploye
 | --- | --- |
 | `"reserve(address,uint256)" ADDRESS 10` | Mint some to yourself or your team for free |
 | `"setPrices(uint256,uint256)" $(cast to-wei 0.02) $(cast to-wei 0.01)` | Change the public and allowlist price |
-| `"lockMetadata()"` | Fix the metadata address for good |
+| `"setRoyalty(address,uint96)" ADDRESS 500` | Ask marketplaces for 5% of each sale. It's up to them to pay it |
+| `"setHiddenURI(string)" "ipfs://..."` | Show one stand-in for every piece until you set the real art |
+| `"setContractURI(string)" "ipfs://..."` | Use a different file for your collection's details |
+| `"lockMetadata()"` | Fix the art's address for good |
 
 ### Bring your own contract
 
@@ -272,6 +286,16 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 No code is copied from other Blood projects.
 
 ## Changelog
+
+**0.4.0**
+
+- The contract supports royalties (ERC-2981), collection details (ERC-7572), and a stand-in while the art is hidden. It tells marketplaces to refresh after a reveal (ERC-4906).
+- The numbers are laid out like a job ticket: what each phase costs, which one is open, and the last mint.
+- The progress bar inks up in your art's own colors, and runs while a mint is on its way.
+- Moving over a piece tries its color on.
+- `notes` in `drop.blood`: lines people can open to read more.
+- On a computer, the mint button stays in view.
+- Contracts deployed before this version still work with the page.
 
 **0.3.2**
 

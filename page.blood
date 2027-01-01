@@ -12,13 +12,15 @@ pub struct Mint {
     choosing: bool,
     /// Their own pieces are on the sheet.
     mine: bool,
+    /// The note that's open, counted from 1. Zero is none.
+    note: u64,
     /// The wallet app the code on screen is for, or empty for any.
     app: str,
     list: Option<blood3.Allowlist>,
     demo: Demo,
 }
 
-pub fn Mint.new() -> Mint { Mint { piece: 0, open: false, quantity: 1, choosing: false, mine: false, app: "", list: .None, demo: Demo.new() } }
+pub fn Mint.new() -> Mint { Mint { piece: 0, open: false, quantity: 1, choosing: false, mine: false, note: 0, app: "", list: .None, demo: Demo.new() } }
 
 /// What the contract says about the sale. If your contract names things differently, run
 /// `blood run binder.main` on its ABI and change the calls here.
@@ -26,6 +28,10 @@ struct Sale {
     /// 0 closed, 1 allowlist, 2 public.
     phase: u64,
     price: uint.U256,
+    public_price: uint.U256,
+    list_price: uint.U256,
+    /// There's an allowlist phase.
+    has_list: bool,
     supply: uint.U256,
     minted: uint.U256,
     /// Zero means no limit.
@@ -41,9 +47,12 @@ fn sale(mut link: blood3.Link) -> Option<Sale> {
     let supply = link.get(nft.max_supply())
     let minted = link.get(nft.total_supply())
     let limit = link.get(nft.max_per_wallet())
-    let (.Some(ph), .Some(pp), .Some(lp), .Some(s), .Some(m), .Some(l)) = (phase, public_price, list_price, supply, minted, limit) else { return .None }
-    .Some(Sale { phase: ph, price: if ph == 1 { lp } else { pp }, supply: s, minted: m, per_wallet: l })
+    let root = link.get(nft.merkle_root())
+    let (.Some(ph), .Some(pp), .Some(lp), .Some(s), .Some(m), .Some(l), .Some(r)) = (phase, public_price, list_price, supply, minted, limit, root) else { return .None }
+    .Some(Sale { phase: ph, price: if ph == 1 { lp } else { pp }, public_price: pp, list_price: lp, has_list: ph == 1 || has_root(r), supply: s, minted: m, per_wallet: l })
 }
+
+fn has_root(r: Vec<u8>) -> bool { for b in r { if b != 0 { return true } }; false }
 
 /// The one thing the button is about.
 @derive(Copy, Eq, Show)
@@ -175,18 +184,29 @@ impl blood3.Page for Mint {
             html"<button type='button' class='${if open { "piece open" } else { "piece" }}' data-on='piece' data-value='$i' aria-label='${if open { "Back to the whole sheet" } else { "Open piece ${i + 1}" }}'><img src='art/$file' alt='' decoding='async'></button>"
         })
 
+        // The bar is a printer's color strip: one patch per piece, inked as far as the edition has sold.
+        let strip = html.each_indexed(d.art, { _, i => html"<i class='ink-$i'></i>" })
         let facts = if found is .Some(f) {
-            let phase = match f.phase { 0 => "Not open yet", 1 => "Open to the allowlist", _ => "Open to everyone" }
-            let limit = if f.per_wallet.is_zero() { "" } else { ", up to ${blood3.grouped(f.per_wallet)} per wallet" }
+            let limit = if f.per_wallet.is_zero() { "No limit" } else { "Up to ${blood3.grouped(f.per_wallet)}" }
+            let done = filled(f)
             html"""
-<p>${blood3.grouped(f.minted)} of ${blood3.grouped(f.supply)} minted</p>
-<div class="bar"><svg aria-hidden="true"><rect width="${filled(f)}%" height="100%"/></svg></div>
-<p><span class="price">${money(f.price)}</span>${if f.price.is_zero() { "" } else { " each" }}$limit</p>
-<p>$phase</p>
+<div class="bar" aria-hidden="true">$strip<svg><rect class="bare" x="$done%" width="${100 - done}%" height="100%"/></svg></div>
+<dl>
+<div><dt>Minted</dt><dd>${blood3.grouped(f.minted)} of ${blood3.grouped(f.supply)}</dd></div>
+${phases(f)}
+<div><dt>Per wallet</dt><dd>$limit</dd></div>
+${latest(mut link)}
+</dl>
 """
         } else {
-            html"<p></p><div class='bar'><svg aria-hidden='true'></svg></div><p></p><p></p>"
+            html"<div class='bar' aria-hidden='true'>$strip<svg><rect class='bare' width='100%' height='100%'/></svg></div><dl><div><dt>Minted</dt><dd></dd></div><div><dt>Price</dt><dd></dd></div><div><dt>Per wallet</dt><dd></dd></div></dl>"
         }
+
+        let notes = html.each_indexed(d.notes, { n, i =>
+            let open = p.note == i + 1
+            let text = if open { html"<p>${n.text}</p>" } else { html.Html.empty() }
+            html"<li class='${if open { "open" } else { "" }}'><button type='button' data-on='note' data-value='${i + 1}' aria-expanded='$open'>${n.title}<svg viewBox='0 0 14 14' aria-hidden='true'><path d='M7 0v14M0 7h14'/></svg></button>$text</li>"
+        })
 
         let order = html.Html.empty()
         if s == .Ready && here.most > 1 {
@@ -310,6 +330,7 @@ impl blood3.Page for Mint {
 $art
 <div class="panel"><div class="words">
 <header><h1>${d.name}</h1><p>${d.description}</p>$demo</header>
+<ul class="notes">$notes</ul>
 <section>
 <div class="facts">$facts</div>
 <div class="mint">
@@ -349,6 +370,7 @@ $fee
             "back" => { if p.open { p.piece = (p.piece + pieces - 1) % pieces }; p.open = true },
             "sheet" => { p.open = false; p.mine = false },
             "mine" => p.mine = !p.mine,
+            "note" => for i in 1..drop().notes.len() + 1 { if event.value == "$i" { p.note = if p.note == i { 0 } else { i } } },
             "app" => p.app = event.value.clone(),
             "disconnect" => { p.mine = false; link.disconnect() },
             "choose" => { p.choosing = false; link.connect(event.value) },
@@ -402,6 +424,31 @@ fn scanner(phone: blood3.Pairing, app: str) -> html.Html {
     if !app.is_empty() { others = html"$others<button type='button' data-on='app' data-value=''>Any other wallet</button>" }
     let lead = if app.is_empty() { "Using your camera? Pick your app:" } else { "Or:" }
     html"<div class='sheet scanner'><div>$code$how<p>$lead $others</p></div></div>"
+}
+
+/// What each phase costs, and which one is open.
+fn phases(f: Sale) -> html.Html {
+    // The price people pay now is the one in `.price`.
+    let list = html.Html.empty()
+    if f.has_list {
+        let state = match f.phase { 0 => "Opens first", 1 => "Open now", _ => "Over" }
+        let cost = if f.phase == 1 { html"<span class='price'>${money(f.list_price)}</span>" } else { html"${money(f.list_price)}" }
+        list = html"<div class='${if f.phase == 1 { "now" } else { "" }}'><dt>Allowlist</dt><dd>$cost<span>$state</span></dd></div>"
+    }
+    let state = match f.phase { 0 => "Not open yet", 1 => "Opens next", _ => "Open now" }
+    let cost = if f.phase == 1 { html"${money(f.public_price)}" } else { html"<span class='price'>${money(f.public_price)}</span>" }
+    html"$list<div class='${if f.phase > 1 { "now" } else { "" }}'><dt>${if f.has_list { "Everyone" } else { "Price" }}</dt><dd>$cost<span>$state</span></dd></div>"
+}
+
+/// The newest mint, if there's been one in the last day or so.
+fn latest(mut link: blood3.Link) -> html.Html {
+    let d = drop()
+    let mints = link.past(d.nft().transfer_search(.Some(blood3.ZERO_ADDRESS), .None, .None), .Last { blocks: 7200 })
+    if mints.found.is_empty() { return html.Html.empty() }
+    let newest = mints.found[mints.found.len() - 1].event.clone()
+    let who = newest.to.short()
+    if d.chain.id == 1 && !d.is_demo() { if link.name_of(newest.to, d.chain) is .Some(name) { who = name.clone() } }
+    html"<div><dt>Last minted</dt><dd>#${"${newest.token_id}"}<span>$who</span></dd></div>"
 }
 
 /// The transaction that mints `quantity`.

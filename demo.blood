@@ -46,6 +46,8 @@ fn Demo.answer(mut d: Demo, call: blood3.Call, quantity: u64, link: blood3.Link)
         "eth_getLogs" => {
             let logs: Vec<blood3.Log> = []
             if call.searches(nft.transfer_search(.None, .Some(visitor), .None)) { for i in 0..d.minted { logs.push(minted_log(nft.at, visitor, d.supply - d.minted + i + 1)) } }
+            // Somebody minted just before you got here.
+            if call.searches(nft.transfer_search(.Some(blood3.ZERO_ADDRESS), .None, .None)) { logs.push(minted_log(nft.at, if d.minted > 0 { visitor } else { blood3.Address.parse("0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC") ?? visitor }, d.supply)) }
             return .Some(blood3.answer_events(logs, d.block))
         },
         "eth_call" => {},
