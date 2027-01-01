@@ -22,5 +22,6 @@ contract Deploy is Script {
         if (MERKLE_ROOT != 0) drop.setMerkleRoot(MERKLE_ROOT);
         vm.stopBroadcast();
         console.log("Put this in drop.blood, as the contract:", address(drop));
+        console.log("And this, as first_block:", block.number);
     }
 }

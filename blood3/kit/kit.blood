@@ -25,17 +25,19 @@ pub struct Site {
     icon: str = "",
     preview: str = "",
     chain: blood3.Chain,
+    /// Other networks the page reads, such as the one it gets ENS names from.
+    chains: Vec<blood3.Chain> = [],
     /// From `blood3.first_view`, so the page shows before its code has loaded.
     body: html.Html,
     css: str,
     assets: Vec<Asset> = [],
-    /// Other sites the page may fetch data and pictures from, such as an IPFS gateway.
+    /// Other sites the page may fetch data and pictures from, such as an IPFS gateway, or `blood3.RELAY`.
     allow: Vec<str> = [],
 }
 
 /// The scheme and host of a web address.
 fn origin(address: str) -> str {
-    let from: u64 = if address.starts_with("https://") { 8 } else { 7 }
+    let from: u64 = if address.starts_with("https://") { 8 } else if address.starts_with("wss://") { 6 } else if address.starts_with("ws://") { 5 } else { 7 }
     for i in from..address.len() { if address.byte(i) == '/' || address.byte(i) == '?' { return address[0..i].clone() } }
     address.clone()
 }
@@ -50,6 +52,7 @@ pub fn is_web_address(s: str) -> bool {
 /// The finished HTML file. The browser itself stops the page from contacting anything but the RPC.
 pub fn document(s: Site) -> str {
     let reach = if s.chain.rpc.is_empty() { "" } else { " ${origin(s.chain.rpc)}" }
+    for c in s.chains { reach.push(" ${origin(c.rpc)}") }
     let more = ""
     for a in s.allow { let o = origin(a); more.push(" $o"); if o.starts_with("https://") { more.push(" https://*.${o[8..o.len()]}") } }
     let policy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'$reach$more; img-src 'self' data:$more; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'"
@@ -70,7 +73,7 @@ $icon$share
 <link rel="stylesheet" href="style.css">
 <script type="module" src="host.js"></script>
 </head>
-<body><div id="page" data-rpc="${s.chain.rpc}">${s.body}</div><noscript>This page needs JavaScript to talk to your wallet.</noscript></body>
+<body><div id="page">${s.body}</div><noscript>This page needs JavaScript to talk to your wallet.</noscript></body>
 </html>
 """
     page.into_str()
@@ -103,7 +106,7 @@ fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Problem } {
 /// Compile the page to WebAssembly.
 fn compile(entry: str) needs { std.sys.Process } fails { Problem } {
     let cmd = std.sys.command("blood")
-    for a in ["build", entry.clone(), "--opt", "z", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", "dist/page.wasm"] { std.sys.arg(mut cmd, a) }
+    for a in ["build", entry.clone(), "--opt", "z", "--lto", "full", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", "dist/page.wasm"] { std.sys.arg(mut cmd, a) }
     let done = std.sys.Process.run_status(cmd) catch {
         std.sys.IoError { .. } => fail Problem { msg: "can't run \"blood\". Is it on your PATH?" },
     }
@@ -113,7 +116,8 @@ fn compile(entry: str) needs { std.sys.Process } fails { Problem } {
 /// Write the whole site to `dist/`, replacing what was there.
 pub fn build(s: Site) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
     if !s.chain.rpc.is_empty() && !is_web_address(s.chain.rpc) { fail Problem { msg: "the RPC \"${s.chain.rpc}\" must be a full https:// address" } }
-    for a in s.allow { if !is_web_address(a) { fail Problem { msg: "\"$a\" must be a full https:// address" } } }
+    for c in s.chains { if !is_web_address(c.rpc) { fail Problem { msg: "the RPC \"${c.rpc}\" must be a full https:// address" } } }
+    for a in s.allow { if !is_web_address(a) && !(a.starts_with("wss://") && is_web_address("https://${a[6..a.len()]}")) && !(a.starts_with("ws://localhost:") && is_web_address("http://${a[5..a.len()]}")) { fail Problem { msg: "\"$a\" must be a full https:// or wss:// address" } } }
     try {
         if std.sys.Fs.exists("dist")? { std.sys.Fs.remove_tree("dist")? }
         std.sys.Fs.make_dir_all("dist")?

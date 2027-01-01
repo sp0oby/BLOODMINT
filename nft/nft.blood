@@ -428,6 +428,16 @@ fn take_approval_event(log: blood3.Log) -> Approval fails { blood3.BadData } {
     Approval { owner, approved, token_id }
 }
 
+fn read_approval_event(move log: blood3.Log) -> Option<Approval> {
+    let one: Option<Approval> = try take_approval_event(log)
+    one
+}
+
+/// Past `Approval` events, for `Link.past`. Pass `.None` for a value that can be anything.
+pub fn Contract.approval_search(c: Contract, owner: Option<blood3.Address>, approved: Option<blood3.Address>, token_id: Option<uint.U256>) -> blood3.Search<Approval> {
+    blood3.Search { at: c.at, topics: [.Some(blood3.topic("Approval(address,address,uint256)")), if owner is .Some(x) { blood3.topic_of(.Address, blood3.Value.Address { v: x }) } else { .None }, if approved is .Some(x) { blood3.topic_of(.Address, blood3.Value.Address { v: x }) } else { .None }, if token_id is .Some(x) { blood3.topic_of(.Uint { bits: 256 }, blood3.Value.Number { v: x }) } else { .None }], read: read_approval_event }
+}
+
 /// Every `Approval` event this contract left in `logs`.
 pub fn Contract.approval_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<Approval> {
     let out: Vec<Approval> = []
@@ -456,6 +466,16 @@ fn take_approval_for_all_event(log: blood3.Log) -> ApprovalForAll fails { blood3
     ApprovalForAll { owner, operator, approved }
 }
 
+fn read_approval_for_all_event(move log: blood3.Log) -> Option<ApprovalForAll> {
+    let one: Option<ApprovalForAll> = try take_approval_for_all_event(log)
+    one
+}
+
+/// Past `ApprovalForAll` events, for `Link.past`. Pass `.None` for a value that can be anything.
+pub fn Contract.approval_for_all_search(c: Contract, owner: Option<blood3.Address>, operator: Option<blood3.Address>) -> blood3.Search<ApprovalForAll> {
+    blood3.Search { at: c.at, topics: [.Some(blood3.topic("ApprovalForAll(address,address,bool)")), if owner is .Some(x) { blood3.topic_of(.Address, blood3.Value.Address { v: x }) } else { .None }, if operator is .Some(x) { blood3.topic_of(.Address, blood3.Value.Address { v: x }) } else { .None }], read: read_approval_for_all_event }
+}
+
 /// Every `ApprovalForAll` event this contract left in `logs`.
 pub fn Contract.approval_for_all_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<ApprovalForAll> {
     let out: Vec<ApprovalForAll> = []
@@ -479,6 +499,16 @@ fn take_ownership_transfer_started_event(log: blood3.Log) -> OwnershipTransferSt
     let previous_owner = blood3.as_address(blood3.decode([.Address], log.topics[1])?[0])?
     let new_owner = blood3.as_address(blood3.decode([.Address], log.topics[2])?[0])?
     OwnershipTransferStarted { previous_owner, new_owner }
+}
+
+fn read_ownership_transfer_started_event(move log: blood3.Log) -> Option<OwnershipTransferStarted> {
+    let one: Option<OwnershipTransferStarted> = try take_ownership_transfer_started_event(log)
+    one
+}
+
+/// Past `OwnershipTransferStarted` events, for `Link.past`. Pass `.None` for a value that can be anything.
+pub fn Contract.ownership_transfer_started_search(c: Contract, previous_owner: Option<blood3.Address>, new_owner: Option<blood3.Address>) -> blood3.Search<OwnershipTransferStarted> {
+    blood3.Search { at: c.at, topics: [.Some(blood3.topic("OwnershipTransferStarted(address,address)")), if previous_owner is .Some(x) { blood3.topic_of(.Address, blood3.Value.Address { v: x }) } else { .None }, if new_owner is .Some(x) { blood3.topic_of(.Address, blood3.Value.Address { v: x }) } else { .None }], read: read_ownership_transfer_started_event }
 }
 
 /// Every `OwnershipTransferStarted` event this contract left in `logs`.
@@ -506,6 +536,16 @@ fn take_ownership_transferred_event(log: blood3.Log) -> OwnershipTransferred fai
     OwnershipTransferred { previous_owner, new_owner }
 }
 
+fn read_ownership_transferred_event(move log: blood3.Log) -> Option<OwnershipTransferred> {
+    let one: Option<OwnershipTransferred> = try take_ownership_transferred_event(log)
+    one
+}
+
+/// Past `OwnershipTransferred` events, for `Link.past`. Pass `.None` for a value that can be anything.
+pub fn Contract.ownership_transferred_search(c: Contract, previous_owner: Option<blood3.Address>, new_owner: Option<blood3.Address>) -> blood3.Search<OwnershipTransferred> {
+    blood3.Search { at: c.at, topics: [.Some(blood3.topic("OwnershipTransferred(address,address)")), if previous_owner is .Some(x) { blood3.topic_of(.Address, blood3.Value.Address { v: x }) } else { .None }, if new_owner is .Some(x) { blood3.topic_of(.Address, blood3.Value.Address { v: x }) } else { .None }], read: read_ownership_transferred_event }
+}
+
 /// Every `OwnershipTransferred` event this contract left in `logs`.
 pub fn Contract.ownership_transferred_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<OwnershipTransferred> {
     let out: Vec<OwnershipTransferred> = []
@@ -528,6 +568,16 @@ fn take_phase_set_event(log: blood3.Log) -> PhaseSet fails { blood3.BadData } {
     let all = blood3.decode([.Uint { bits: 8 }], log.data)?
     let phase = blood3.as_u64(all[0])?
     PhaseSet { phase }
+}
+
+fn read_phase_set_event(move log: blood3.Log) -> Option<PhaseSet> {
+    let one: Option<PhaseSet> = try take_phase_set_event(log)
+    one
+}
+
+/// Past `PhaseSet` events, for `Link.past`. Pass `.None` for a value that can be anything.
+pub fn Contract.phase_set_search(c: Contract) -> blood3.Search<PhaseSet> {
+    blood3.Search { at: c.at, topics: [.Some(blood3.topic("PhaseSet(uint8)"))], read: read_phase_set_event }
 }
 
 /// Every `PhaseSet` event this contract left in `logs`.
@@ -555,6 +605,16 @@ fn take_transfer_event(log: blood3.Log) -> Transfer fails { blood3.BadData } {
     let to = blood3.as_address(blood3.decode([.Address], log.topics[2])?[0])?
     let token_id = blood3.as_u256(blood3.decode([.Uint { bits: 256 }], log.topics[3])?[0])?
     Transfer { from_, to, token_id }
+}
+
+fn read_transfer_event(move log: blood3.Log) -> Option<Transfer> {
+    let one: Option<Transfer> = try take_transfer_event(log)
+    one
+}
+
+/// Past `Transfer` events, for `Link.past`. Pass `.None` for a value that can be anything.
+pub fn Contract.transfer_search(c: Contract, from_: Option<blood3.Address>, to: Option<blood3.Address>, token_id: Option<uint.U256>) -> blood3.Search<Transfer> {
+    blood3.Search { at: c.at, topics: [.Some(blood3.topic("Transfer(address,address,uint256)")), if from_ is .Some(x) { blood3.topic_of(.Address, blood3.Value.Address { v: x }) } else { .None }, if to is .Some(x) { blood3.topic_of(.Address, blood3.Value.Address { v: x }) } else { .None }, if token_id is .Some(x) { blood3.topic_of(.Uint { bits: 256 }, blood3.Value.Number { v: x }) } else { .None }], read: read_transfer_event }
 }
 
 /// Every `Transfer` event this contract left in `logs`.

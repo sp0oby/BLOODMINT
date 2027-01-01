@@ -62,6 +62,11 @@ test "a whole mint, with no browser" {
     s.wait()
     assert s.html().contains("class='sheet'")
     assert s.html().contains("141 of 333")
+    s.wait()
+    assert s.html().contains("Your 4 pieces") && s.html().contains("Plus about 0.0003 ETH")
+    s.press("mine")
+    s.wait()
+    assert s.html().contains("fresh own across-2") && s.html().contains("#141")
     for _ in 0..3u64 { s.press("more") }
     assert s.html().contains("Mint 1")
 }

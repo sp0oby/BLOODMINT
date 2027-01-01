@@ -14,7 +14,7 @@
 </div>
 
 > [!WARNING]
-> **BloodMint is early (`0.2.0`) and will change, with no backward compatibility before `1.0`.**
+> **BloodMint is early (`0.3.0`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. Neither the page nor the sample contract is audited. Try your whole mint on a testnet first.
 
 Fork it, edit one file, and get a static mint page you can host anywhere. The page, its style and its settings are all Blood: no HTML, CSS or JavaScript files, and no npm.
@@ -23,12 +23,15 @@ Fork it, edit one file, and get a static mint page you can host anywhere. The pa
 
 ## What's inside
 
-- **The whole page in Blood.** What it shows, what its buttons do and how it looks. It compiles to a 280 KB WebAssembly file (about 115 KB compressed).
+- **The whole page in Blood.** What it shows, what its buttons do and how it looks. It compiles to a WebAssembly file of about 245 KB compressed.
 - **Allowlist and public phases.** The page follows the contract, so it opens by itself when you change the phase.
 - **A rehearsal before every mint.** The page runs the mint against the chain first. If it would fail, the wallet never opens and the page says why.
 - **The reveal.** After a mint, the pieces you got take over the sheet, with their traits. If the art is still hidden, they appear by themselves once you reveal it.
 - **Any browser wallet.** It finds installed wallets through EIP-6963, and switches or adds the network when needed.
-- **A locked-down page.** Its security policy lets it contact your RPC and your IPFS gateway, and nothing else.
+- **Wallets on a phone.** Add a free WalletConnect project ID and people can scan a code, or jump to their wallet app.
+- **Your pieces.** Anyone who connects can see every piece they own, not just the ones they minted a moment ago.
+- **No surprises on price.** The network fee shows before the wallet opens, and ENS names show in place of addresses.
+- **A locked-down page.** Its security policy lets it contact your RPC, your IPFS gateway, and WalletConnect if you turn it on. Nothing else.
 - **No keys.** The wallet does all the signing.
 - **The art is the design.** Your pieces sit edge to edge like an uncut sheet of prints. Click one and it fills the sheet, and the panel turns its strongest color. Swap the images and the whole page changes.
 - **Any EVM chain.** Ethereum is the default. Another chain is one line.
@@ -165,6 +168,10 @@ chain: blood3.Chain { id: 8453, name: "Base", rpc: "https://your-rpc.example", e
 
 Use your own RPC for a real mint, because the public ones are rate limited. Its address is visible to visitors, so restrict the key to your domain. The sample contract needs a chain with Ethereum's Cancun upgrade.
 
+The deploy prints a `first_block`. Put that in `drop.blood` too, and people can open "Your pieces" to see everything they own.
+
+**Phone wallets.** Get a free project ID at [dashboard.walletconnect.com](https://dashboard.walletconnect.com), allow only your own domain there, and put the ID in `walletconnect`. Without it, phone users open your page in their wallet app's own browser.
+
 ### 3. Give it the art
 
 Your contract needs the address of your metadata folder. In BloodLips, `blood run -- metadata` gets that folder ready. Upload it to IPFS, then:
@@ -242,15 +249,15 @@ Then run `blood check`. If a name differs from the sample contract, it points at
 | `demo.blood` | The pretend chain and wallet, also used by the tests |
 | `nft/nft.blood` | The contract as typed Blood functions, made from its ABI |
 | `main.blood`, `settings.blood`, `color.blood` | The commands, the checks, and the colors picked from the art |
-| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.2.1`, the library that talks to wallets and the chain |
+| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.3.0`, the library that talks to wallets and the chain |
 
-Browsers only let JavaScript talk to wallets, so the finished site has one script of about 120 lines. It comes from Blood3, carries messages and makes no decisions.
+Browsers only let JavaScript talk to wallets, so the finished site has one script of about 150 lines. It comes from Blood3, carries messages and makes no decisions.
 
 `blood3/` is in the repo so a fork works right away. To fetch it from GitHub instead, delete the folder and `workspace.blood`, and copy the `deps` and `grants` from Blood3's README into `package.blood`. The ABI command stays in Blood3, so run it from a clone of that repo.
 
 ## Limits
 
-- **No WalletConnect.** On a phone, people open the page in their wallet app's own browser.
+- **WalletConnect hasn't met every wallet.** It's tested against an older release of WalletConnect's wallet library and a stand-in for their relay. Try it with real phones before you launch.
 - **The page trusts your RPC** for what it shows. The wallet still shows the real transaction before signing.
 - **Minting costs gas.** On Ethereum the sample contract used about 118,000 gas for a first mint of one and 151,000 for three, before the Glamsterdam upgrade. Expect more on a chain that has it.
 - **The allowlist is a list of addresses** with one shared limit, not an amount per address.
@@ -263,6 +270,21 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 - **[League Gothic](https://github.com/theleagueof/league-gothic)** and **[Special Gothic](https://github.com/AlistairMcCready/Special-Gothic)** are the typefaces, both under the SIL Open Font License ([one](fonts/league-gothic-LICENSE.txt), [two](fonts/special-gothic-LICENSE.txt)). The wordmark is drawn from [DM Sans](https://github.com/googlefonts/dm-fonts), under the same license.
 
 No code is copied from other Blood projects.
+
+## Changelog
+
+**0.3.0**
+
+- Connect a wallet on a phone with WalletConnect.
+- "Your pieces" shows everything a wallet owns.
+- After a mint, the pieces you got take over the sheet. If the art is hidden, they appear when you reveal it.
+- The network fee shows before you mint, and ENS names show on Ethereum.
+- Wallet logos show up.
+- The deploy step raises the gas limit for Ethereum's Glamsterdam upgrade, and every owner command is written out.
+
+**0.2.0**
+
+- First release: a mint page written in Blood, with an allowlist, a demo mode and a sample contract.
 
 ## License
 

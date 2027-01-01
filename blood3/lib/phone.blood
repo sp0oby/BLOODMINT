@@ -1,0 +1,677 @@
+namespace blood3
+
+// WalletConnect: a wallet on someone's phone. The two sides talk through a relay that only ever sees
+// sealed messages. This is the version 2 protocol, from its public specification.
+
+/// WalletConnect's own relay.
+pub const RELAY: str = "wss://relay.walletconnect.com"
+
+/// The id of the phone wallet in `Link.wallets`.
+pub const PHONE: str = "walletconnect"
+
+/// How your page introduces itself to phone wallets.
+@derive(Eq, Show)
+pub struct WalletConnect {
+    /// Your project's id, from dashboard.walletconnect.com. Visitors can see it.
+    project: str,
+    /// What the wallet shows.
+    name: str,
+    about: str = "",
+    /// A full web address, or empty.
+    icon: str = "",
+    relay: str = RELAY,
+    /// Other networks the page might switch to.
+    chains: Vec<Chain> = [],
+}
+
+/// A connection that's waiting for a phone.
+@derive(Eq, Show)
+pub struct Pairing { uri: str }
+
+/// A wallet app, and the link that opens it.
+@derive(Eq, Show)
+pub struct App { name: str, link: str }
+
+/// The code to scan.
+pub fn Pairing.picture(p: Pairing) -> html.Html {
+    if qr(p.uri) is .Some(q) { q.picture("Code to scan with your wallet app") } else { html.Html.empty() }
+}
+
+/// Links for someone who's already on their phone.
+pub fn Pairing.apps(p: Pairing) -> Vec<App> {
+    let code = std.enc.percent_encode(std.bytes.of_str(p.uri), .Component)
+    [
+        App { name: "MetaMask", link: "https://metamask.app.link/wc?uri=$code" },
+        App { name: "Rainbow", link: "https://rnbwapp.com/wc?uri=$code" },
+        App { name: "Trust Wallet", link: "https://link.trustwallet.com/wc?uri=$code" },
+        App { name: "Another wallet", link: p.uri.clone() },
+    ]
+}
+
+/// A link that opens an app. `html` refuses addresses it doesn't know, like `wc:`, so this lets them through
+/// after checking they can only open an app.
+pub fn App.anchor(a: App) -> html.Html {
+    if !is_app_link(a.link) { return html.Html.empty() }
+    html.build({ mut b => b.element_with("a", { mut t => t.attrs(html.Attrs.new().raw_trusted("href", a.link)) }, { mut inner => inner.text(a.name) }) })
+}
+
+fn is_app_link(s: str) -> bool {
+    let colon: u64 = 0
+    while colon < s.len() && s.byte(colon) != ':' {
+        let b = s.byte(colon)
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || colon > 0 && (b >= '0' && b <= '9' || b == '-' || b == '.' || b == '+')) { return false }
+        colon += 1
+    }
+    if colon == 0 || colon >= s.len() || s.len() > 2000 { return false }
+    for i in 0..s.len() { let b = s.byte(i); if b <= 32 || b > 126 || b == '"' || b == '\'' || b == '<' || b == '>' || b == '`' || b == '\\' { return false } }
+    let scheme = std.text.ascii_lower_str(s[0..colon].clone())
+    for bad in ["javascript", "data", "vbscript", "file", "blob", "http", "about", "filesystem", "view-source"] { if scheme == bad { return false } }
+    true
+}
+
+/// One side of a conversation: its name on the relay, and the key its messages are sealed with.
+@derive(Eq)
+struct Channel { topic: str, key: Vec<u8> }
+
+struct Waiting {
+    channel: Channel,
+    /// Our half of the key agreement.
+    secret: Vec<u8>,
+    propose: i64,
+    until: u64,
+    /// The wallet's public key, once it has said yes.
+    peer: str,
+    session: Option<Channel>,
+}
+
+struct Session2 {
+    channel: Channel,
+    peer: str,
+    peer_name: str,
+    /// Opens the wallet's app, or empty.
+    app: str,
+    /// `eip155:1:0x...`
+    accounts: Vec<str>,
+    until: u64,
+}
+
+/// Something the phone hasn't answered yet.
+struct Errand { id: i64, call: u64, until: u64 }
+
+struct Phone {
+    /// What the browser kept from last time, until the page asks for WalletConnect.
+    kept: str,
+    /// The page hung up, and the phone hasn't been told.
+    bye: bool,
+    setup: Option<WalletConnect>,
+    /// From the browser's random source, and stirred on every use.
+    pool: Vec<u8>,
+    /// Who we are to the relay.
+    seed: Vec<u8>,
+    waiting: Option<Waiting>,
+    live: Option<Session2>,
+    errands: Vec<Errand>,
+    /// The request that started connecting.
+    connect_call: u64,
+    last_id: i64,
+    /// Whether the socket is open, and whether it's being opened.
+    open: bool,
+    opening: bool,
+    misses: u64,
+    /// To write to the socket now.
+    send: Vec<str>,
+    /// Sent, but the relay hasn't said it has them.
+    unsure: Vec<(i64, str)>,
+}
+
+fn Phone.new() -> Phone {
+    Phone { kept: "", bye: false, setup: .None, pool: [], seed: [], waiting: .None, live: .None, errands: [], connect_call: 0, last_id: 0, open: false, opening: false, misses: 0, send: [], unsure: [] }
+}
+
+fn key_of(v: Vec<u8>) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..std.num.min(v.len(), 32) { out[i] = v[i] }
+    out
+}
+
+fn bare_hex(b: [u8]) -> str { std.enc.hex_str(b) }
+
+/// 32 bytes nobody can guess.
+fn Phone.draw(mut p: Phone) -> Vec<u8> {
+    let a = p.pool.clone()
+    a.push(1)
+    let out = std.crypto.sha256(a).to_vec()
+    let b = p.pool.clone()
+    b.push(2)
+    p.pool = std.crypto.sha256(b).to_vec()
+    out
+}
+
+/// Message ids have to grow, and start from the time.
+fn next_id(mut l: Link) -> i64 {
+    let id = l.clock.to_i64() * 1_000_000 + (l.ticks % 1000).to_i64()
+    if id <= l.phone.last_id { id = l.phone.last_id + 1 }
+    l.phone.last_id = id
+    id
+}
+
+fn channel_from(key: Vec<u8>) -> Channel { Channel { topic: bare_hex(std.crypto.sha256(key)), key: key.clone() } }
+
+fn seal(key: Vec<u8>, nonce: Vec<u8>, text: str) -> str {
+    let n: [u8; 12] = [0u8; 12]
+    for i in 0..12u64 { n[i] = nonce[i] }
+    let plain = std.bytes.of_str(text)
+    let sealed: Vec<u8> = []
+    for _ in 0..plain.len() + 16 { sealed.push(0) }
+    let fine = try { std.crypto.chacha20_poly1305_seal_into(key_of(key), n, [], plain, mut sealed)?; true } catch { _ => false }
+    if !fine { return "" }
+    let out: Vec<u8> = [0]
+    for i in 0..12u64 { out.push(nonce[i]) }
+    out.push_bytes(sealed)
+    std.enc.base64_str(out, .Standard)
+}
+
+fn unseal(key: Vec<u8>, message: str) -> Option<str> {
+    let raw: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(message), .Standard)
+    let .Some(all) = raw else { return .None }
+    if all.len() < 29 || all[0] != 0 { return .None }
+    let n: [u8; 12] = [0u8; 12]
+    for i in 0..12u64 { n[i] = all[1 + i] }
+    let sealed = all[13..all.len()].to_vec()
+    let plain: Vec<u8> = []
+    for _ in 0..sealed.len() - 16 { plain.push(0) }
+    let fine = try { std.crypto.chacha20_poly1305_open_into(key_of(key), n, [], sealed, mut plain)?; true } catch { _ => false }
+    if !fine { return .None }
+    let text: Option<str> = try std.text.from_utf8(plain)
+    text
+}
+
+fn base58(bytes: Vec<u8>) -> str {
+    let digits: Vec<u64> = []
+    for b in bytes {
+        let carry = b.to_u64()
+        for i in 0..digits.len() { carry += digits[i] * 256; digits[i] = carry % 58; carry = carry / 58 }
+        while carry > 0 { digits.push(carry % 58); carry = carry / 58 }
+    }
+    let out = ""
+    for b in bytes { if b != 0 { break }; out.push("1") }
+    let letters = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    let i = digits.len()
+    while i > 0 { i -= 1; out.push_byte(letters.byte(digits[i])) }
+    out
+}
+
+/// The address of the socket, with a signed note saying who we are.
+fn relay_address(mut l: Link) -> str {
+    let .Some(s) = l.phone.setup.clone() else { return "" }
+    if l.phone.seed.is_empty() { l.phone.seed = l.phone.draw() }
+    let seed = key_of(l.phone.seed)
+    let public: Vec<u8> = [0xed, 0x01]
+    public.push_bytes(std.crypto.ed25519_public(seed))
+    let who = "did:key:z${base58(public)}"
+    let nonce = bare_hex(l.phone.draw())
+    let head = std.enc.base64_str(std.bytes.of_str("{\"alg\":\"EdDSA\",\"typ\":\"JWT\"}"), .UrlNoPad)
+    let body = std.enc.base64_str(std.bytes.of_str("{\"iss\":\"$who\",\"sub\":\"$nonce\",\"aud\":\"${s.relay}\",\"iat\":${l.clock},\"exp\":${l.clock + 86400}}"), .UrlNoPad)
+    let signed = std.enc.base64_str(std.crypto.ed25519_sign_bytes(seed, std.bytes.of_str("$head.$body")), .UrlNoPad)
+    "${s.relay}/?auth=$head.$body.$signed&projectId=${std.enc.percent_encode(std.bytes.of_str(s.project), .Component)}"
+}
+
+// To the relay.
+
+fn to_relay(mut l: Link, method: str, params: str) {
+    let id = next_id(mut l)
+    let text = "{\"id\":$id,\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$params}"
+    l.phone.unsure.push((id, text.clone()))
+    if l.phone.open { l.phone.send.push(text) }
+}
+
+fn listen(mut l: Link, topic: str) { to_relay(mut l, "irn_subscribe", "{\"topic\":\"$topic\"}") }
+
+/// Seal a message and hand it to the relay. Each kind of message has its own tag and lifetime.
+fn publish(mut l: Link, c: Channel, text: str, tag: u64, ttl: u64, wake: bool) {
+    let nonce = l.phone.draw()
+    let sealed = seal(c.key, nonce, text)
+    to_relay(mut l, "irn_publish", "{\"topic\":\"${c.topic}\",\"message\":\"$sealed\",\"ttl\":$ttl,\"prompt\":$wake,\"tag\":$tag}")
+}
+
+fn agree(mut l: Link, c: Channel, id: i64, tag: u64) { publish(mut l, c, "{\"id\":$id,\"jsonrpc\":\"2.0\",\"result\":true}", tag, 86400, false) }
+
+fn about_us(l: Link) -> str {
+    let .Some(s) = l.phone.setup.clone() else { return "{}" }
+    let icons = if s.icon.is_empty() { "" } else { std.json.encode<str>(s.icon) }
+    "{\"name\":${std.json.encode<str>(s.name)},\"description\":${std.json.encode<str>(s.about)},\"url\":${std.json.encode<str>(l.page)},\"icons\":[$icons]}"
+}
+
+fn start_pairing(mut l: Link) {
+    let secret = l.phone.draw()
+    let channel = channel_from(l.phone.draw())
+    let id = next_id(mut l)
+    let until = l.clock + 300
+    let chains: Vec<str> = ["\"eip155:${l.chain.id}\""]
+    if l.phone.setup is .Some(s) { for c in s.chains.clone() { if c.id != l.chain.id { chains.push("\"eip155:${c.id}\"") } } }
+    let wants = "{\"eip155\":{\"chains\":[${std.text.join(chains, ",")}],\"methods\":[\"eth_sendTransaction\",\"personal_sign\",\"eth_signTypedData_v4\"],\"events\":[\"accountsChanged\",\"chainChanged\"]}}"
+    let us = about_us(l)
+    let text = "{\"id\":$id,\"jsonrpc\":\"2.0\",\"method\":\"wc_sessionPropose\",\"params\":{\"requiredNamespaces\":{},\"optionalNamespaces\":$wants,\"relays\":[{\"protocol\":\"irn\"}],\"pairingTopic\":\"${channel.topic}\",\"proposer\":{\"publicKey\":\"${bare_hex(std.crypto.x25519_public(key_of(secret)))}\",\"metadata\":$us},\"expiryTimestamp\":$until}}"
+    listen(mut l, channel.topic)
+    publish(mut l, channel, text, 1100, 300, true)
+    l.phone.waiting = .Some(Waiting { channel, secret, propose: id, until, peer: "", session: .None })
+}
+
+fn stop_pairing(mut l: Link, why: str) {
+    l.phone.waiting = .None
+    let call = l.phone.connect_call
+    l.phone.connect_call = 0
+    if call > 0 { reply_to(mut l, call, false, why) }
+}
+
+const NO_ANSWER: str = "{\"code\":-32099,\"message\":\"no answer from the phone\"}"
+const NO_RELAY: str = "{\"code\":-32098,\"message\":\"no relay\"}"
+const NOT_ALLOWED: str = "{\"code\":-32097,\"message\":\"network not allowed\"}"
+
+fn reply_to(mut l: Link, call: u64, ok: bool, json: str) {
+    let v: Option<std.json.Value> = try std.json.Value.parse(json)
+    if v is .Some(x) { answer(mut l, call, ok, x) }
+}
+
+// From the relay.
+
+fn whole_number(v: std.json.Value, key: str) -> i64 {
+    let f = v.get_view(key)
+    if f is .Some(x) { return x.as_i64() ?? 0 }
+    0
+}
+
+fn time_at(v: std.json.Value, key: str) -> u64 { let n = whole_number(v, key); if n > 0 { n.to_u64() } else { 0 } }
+
+/// Text arrived on the socket.
+fn heard(mut l: Link, text: str) {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(v) = parsed else { return }
+    let id = whole_number(v, "id")
+    if text_at(v, "method") == "irn_subscription" {
+        // Its ids can be text, or too big for a number, so hand back exactly what came.
+        let theirs = v.get_view("id")
+        let same = if theirs is .Some(x) { std.json.Value.encode(x) } else { "0" }
+        l.phone.send.push("{\"id\":$same,\"jsonrpc\":\"2.0\",\"result\":true}")
+        let params = v.get_view("params")
+        if params is .Some(p) { let data = p.get_view("data"); if data is .Some(d) { opened(mut l, text_at(d, "topic"), text_at(d, "message")) } }
+        return
+    }
+    // The relay has one of ours.
+    let left: Vec<(i64, str)> = []
+    for u in l.phone.unsure { let (n, t) = u.clone(); if n != id { left.push((n, t)) } }
+    l.phone.unsure = move left
+    let result = v.get_view("result")
+    if result is .Some(r) {
+        // What we missed while we were away.
+        let missed = r.get_view("messages")
+        if missed is .Some(all) { for i in 0..all.len() { let one = all.at_view(i); if one is .Some(m) { opened(mut l, text_at(m, "topic"), text_at(m, "message")) } } }
+    }
+}
+
+/// A sealed message on one of our topics.
+fn opened(mut l: Link, topic: str, message: str) {
+    if l.phone.waiting is .Some(now) {
+        let w = Waiting { channel: now.channel.clone(), secret: now.secret.clone(), propose: now.propose, until: now.until, peer: now.peer.clone(), session: now.session.clone() }
+        if topic == w.channel.topic {
+            if unseal(w.channel.key, message) is .Some(text) { on_pairing(mut l, move w, text) }
+            return
+        }
+        if w.session is .Some(c) {
+            if topic == c.topic {
+                if unseal(c.key, message) is .Some(text) { on_settle(mut l, w.peer, c, text) }
+                return
+            }
+        }
+    }
+    if l.phone.live is .Some(now) {
+        let c = now.channel.clone()
+        if topic == c.topic { if unseal(c.key, message) is .Some(text) { on_session(mut l, c, text) } }
+    }
+}
+
+fn on_pairing(mut l: Link, move w: Waiting, text: str) {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(v) = parsed else { return }
+    if whole_number(v, "id") != w.propose || w.session is .Some(_) { return }
+    let result = v.get_view("result")
+    if result is .Some(r) {
+        let peer = text_at(r, "responderPublicKey")
+        let .Some(theirs) = unhex("0x$peer") else { return }
+        if theirs.len() != 32 { return }
+        let shared: Option<[u8; 32]> = try std.crypto.x25519_shared(key_of(w.secret), key_of(theirs))
+        let .Some(both) = shared else { return }
+        let prk = std.crypto.hkdf_sha256_extract([], both)
+        let made: Option<Vec<u8>> = try std.crypto.hkdf_sha256_expand(prk, [], 32)
+        let .Some(key) = made else { return }
+        let c = channel_from(key)
+        listen(mut l, c.topic)
+        w.peer = peer
+        w.session = .Some(c)
+        l.phone.waiting = .Some(move w)
+    } else {
+        let bad = v.get_view("error")
+        if bad is .Some(e) { let why = std.json.Value.encode(e); stop_pairing(mut l, why) }
+    }
+}
+
+/// The accounts a wallet shares, kept only if they're well formed.
+fn accounts_in(params: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let spaces = params.get_view("namespaces")
+    if spaces is .Some(s) {
+        let evm = s.get_view("eip155")
+        if evm is .Some(e) {
+            let list = e.get_view("accounts")
+            if list is .Some(all) { for i in 0..all.len() { let one = all.at_view(i); if one is .Some(a) { let t = a.as_str() ?? ""; if split_account(t) is .Some(_) { out.push(t) } } } }
+        }
+    }
+    out
+}
+
+/// The chain and address in `eip155:1:0x...`.
+fn split_account(s: str) -> Option<(u64, Address)> {
+    let parts: Vec<str> = []
+    for p in s.split(":") { parts.push(p.clone()) }
+    if parts.len() != 3 || parts[0] != "eip155" { return .None }
+    let n: Option<u64> = try std.num.parse_u64(parts[1])
+    let .Some(chain) = n else { return .None }
+    let .Some(a) = Address.parse(std.text.ascii_lower_str(parts[2])) else { return .None }
+    .Some((chain, a))
+}
+
+fn on_settle(mut l: Link, peer: str, c: Channel, text: str) {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(v) = parsed else { return }
+    if text_at(v, "method") != "wc_sessionSettle" { return }
+    let params = v.get_view("params")
+    let .Some(p) = params else { return }
+    let side = p.get_view("controller")
+    let .Some(s) = side else { return }
+    // It has to come from whoever answered the proposal.
+    if text_at(s, "publicKey") != peer { return }
+    let accounts = accounts_in(p)
+    let name = "Your wallet app"
+    let app = ""
+    let meta = s.get_view("metadata")
+    if meta is .Some(m) {
+        if !text_at(m, "name").is_empty() { name = text_at(m, "name") }
+        let back = m.get_view("redirect")
+        if back is .Some(b) { app = text_at(b, "native"); if app.is_empty() { app = text_at(b, "universal") } }
+    }
+    if !is_app_link(app) { app = "" }
+    agree(mut l, c, whole_number(v, "id"), 1103)
+    if accounts.is_empty() { stop_pairing(mut l, NOT_ALLOWED); return }
+    l.phone.live = .Some(Session2 { channel: c.clone(), peer: peer.clone(), peer_name: name, app, accounts, until: time_at(p, "expiry") })
+    l.phone.waiting = .None
+    let call = l.phone.connect_call
+    l.phone.connect_call = 0
+    if call > 0 { let mine = phone_accounts(l); reply_to(mut l, call, true, mine) }
+}
+
+fn on_session(mut l: Link, c: Channel, text: str) {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(v) = parsed else { return }
+    let id = whole_number(v, "id")
+    let params = v.get_view("params")
+    match text_at(v, "method") {
+        "wc_sessionSettle" => agree(mut l, c, id, 1103),
+        "wc_sessionPing" => agree(mut l, c, id, 1115),
+        "wc_sessionExtend" => {
+            agree(mut l, c, id, 1107)
+            if params is .Some(p) { if l.phone.live is .Some(now) { let s = copy_session(now); s.until = time_at(p, "expiry"); l.phone.live = .Some(move s) } }
+        },
+        "wc_sessionUpdate" => {
+            agree(mut l, c, id, 1105)
+            if params is .Some(p) {
+                let accounts = accounts_in(p)
+                if l.phone.live is .Some(now) { let s = copy_session(now); s.accounts = accounts; l.phone.live = .Some(move s) }
+                let mine = phone_accounts(l)
+                let list: Option<std.json.Value> = try std.json.Value.parse(mine)
+                if list is .Some(a) { take_account(mut l, a) }
+            }
+        },
+        "wc_sessionEvent" => agree(mut l, c, id, 1111),
+        "wc_sessionDelete" => {
+            agree(mut l, c, id, 1113)
+            l.phone.live = .None
+            l.phone.errands = []
+            if l.now == .Signing { give_up(mut l, .WalletChanged) }
+            if l.chosen == PHONE { forget(mut l) }
+        },
+        "" => {
+            let call: u64 = 0
+            let left: Vec<Errand> = []
+            for e in l.phone.errands { if e.id == id { call = e.call } else { left.push(Errand { id: e.id, call: e.call, until: e.until }) } }
+            l.phone.errands = move left
+            if call == 0 { return }
+            let good = v.get_view("result")
+            if good is .Some(r) { answer(mut l, call, true, r) } else { let bad = v.get_view("error"); if bad is .Some(e) { answer(mut l, call, false, e) } }
+        },
+        _ => {},
+    }
+}
+
+fn copy_session(s: Session2) -> Session2 { Session2 { channel: s.channel.clone(), peer: s.peer.clone(), peer_name: s.peer_name.clone(), app: s.app.clone(), accounts: s.accounts.clone(), until: s.until } }
+
+// Standing in for a wallet.
+
+/// The accounts for the page's network first, as JSON.
+fn phone_accounts(l: Link) -> str {
+    let out: Vec<str> = []
+    let any: Vec<str> = []
+    if l.phone.live is .Some(s) {
+        for a in s.accounts.clone() { if split_account(a) is .Some(both) { let (chain, who) = both; if chain == l.chain.id { out.push("\"${who.lower()}\"") } else { any.push("\"${who.lower()}\"") } } }
+    }
+    "[${std.text.join(if out.is_empty() { any } else { out }, ",")}]"
+}
+
+fn phone_allows(l: Link, chain: u64) -> bool {
+    if l.phone.live is .Some(s) { for a in s.accounts.clone() { if split_account(a) is .Some(both) { let (c, who) = both; if c == chain && (l.who is .None || l.who == .Some(who)) { return true } } } }
+    false
+}
+
+/// Answer the page's wallet requests that are for the phone.
+fn phone_calls(mut l: Link) {
+    let again = true
+    while again {
+        again = false
+        let calls = l.calls.clone()
+        let kept: Vec<Call> = []
+        let mine: Vec<Call> = []
+        for c in calls { if c.via == "wallet" && l.chosen == PHONE { mine.push(c.clone()) } else { kept.push(c.clone()) } }
+        l.calls = move kept
+        for c in mine { again = true; phone_call(mut l, c) }
+    }
+}
+
+fn phone_call(mut l: Link, c: Call) {
+    let is_live = l.phone.live is .Some(_)
+    match c.method {
+        "eth_accounts" => { let mine = phone_accounts(l); reply_to(mut l, c.id, true, mine) },
+        "eth_requestAccounts" => {
+            if is_live { let mine = phone_accounts(l); reply_to(mut l, c.id, true, mine); return }
+            if l.phone.pool.is_empty() { reply_to(mut l, c.id, false, NO_RELAY); return }
+            l.phone.connect_call = c.id
+            if l.phone.waiting is .None { start_pairing(mut l) }
+        },
+        "eth_chainId" => {
+            let id: u64 = 0
+            if phone_allows(l, l.chain.id) { id = l.chain.id } else if l.phone.live is .Some(s) { if split_account(s.accounts[0]) is .Some(both) { let (n, _) = both; id = n } }
+            reply_to(mut l, c.id, true, "\"${quantity(uint.U256.from_u64(id))}\"")
+        },
+        "wallet_switchEthereumChain" => if phone_allows(l, l.chain.id) { reply_to(mut l, c.id, true, "null") } else { reply_to(mut l, c.id, false, NOT_ALLOWED) },
+        _ => {
+            let .Some(now) = l.phone.live else { reply_to(mut l, c.id, false, NO_RELAY); return }
+            let channel = now.channel.clone()
+            let id = next_id(mut l)
+            let until = l.clock + 300
+            l.phone.errands.push(Errand { id, call: c.id, until })
+            publish(mut l, channel, "{\"id\":$id,\"jsonrpc\":\"2.0\",\"method\":\"wc_sessionRequest\",\"params\":{\"request\":{\"method\":\"${c.method}\",\"params\":${c.params},\"expiryTimestamp\":$until},\"chainId\":\"eip155:${l.chain.id}\"}}", 1108, 300, true)
+        },
+    }
+}
+
+/// Time passed.
+fn phone_tick(mut l: Link) {
+    if l.phone.waiting is .Some(w) { if l.clock > w.until { stop_pairing(mut l, NO_ANSWER) } }
+    let late: Vec<u64> = []
+    let left: Vec<Errand> = []
+    for e in l.phone.errands { if l.clock > e.until { late.push(e.call) } else { left.push(Errand { id: e.id, call: e.call, until: e.until }) } }
+    l.phone.errands = move left
+    for c in late { reply_to(mut l, c, false, NO_ANSWER) }
+    if l.phone.live is .Some(s) { if s.until > 0 && l.clock > s.until { l.phone.live = .None; if l.chosen == PHONE && !l.is_busy() { forget(mut l) } } }
+}
+
+/// The socket opened, closed, or said something.
+fn on_socket(mut l: Link, state: str, text: str) {
+    match state {
+        "open" => {
+            l.phone.open = true
+            l.phone.opening = false
+            l.phone.misses = 0
+            l.phone.send = []
+            let topics: Vec<str> = []
+            if l.phone.waiting is .Some(w) { topics.push(w.channel.topic.clone()); if w.session is .Some(c) { topics.push(c.topic.clone()) } }
+            if l.phone.live is .Some(s) { topics.push(s.channel.topic.clone()) }
+            let old = l.phone.unsure.clone()
+            l.phone.unsure = []
+            for t in topics { listen(mut l, t) }
+            if !topics.is_empty() {
+                let names: Vec<str> = []
+                for t in topics { names.push("\"$t\"") }
+                to_relay(mut l, "irn_batchFetchMessages", "{\"topics\":[${std.text.join(names, ",")}]}")
+            }
+            for o in old {
+                let (_, t) = o.clone()
+                if t.contains("\"irn_publish\"") { l.phone.unsure.push(o.clone()); l.phone.send.push(t) }
+            }
+        },
+        "closed" => {
+            l.phone.open = false
+            l.phone.opening = false
+            l.phone.send = []
+            l.phone.misses += 1
+            if l.phone.misses >= 4 && l.phone.waiting is .Some(_) { l.phone.misses = 0; stop_pairing(mut l, NO_RELAY) }
+        },
+        "text" => heard(mut l, text),
+        _ => {},
+    }
+}
+
+fn phone_wants_socket(l: Link) -> bool { l.phone.waiting is .Some(_) || l.phone.live is .Some(_) || !l.phone.unsure.is_empty() && l.phone.misses < 4 }
+
+/// A socket to open now, or nothing.
+fn phone_socket(mut l: Link) -> str {
+    if !phone_wants_socket(l) || l.phone.open || l.phone.opening || l.phone.setup is .None || l.clock == 0 { return "" }
+    l.phone.opening = true
+    relay_address(mut l)
+}
+
+// For pages.
+
+/// Put WalletConnect next to the browser's own wallets, and pick up where the last visit left off.
+fn offer_phone(mut l: Link, setup: WalletConnect) {
+    if l.solo || setup.project.is_empty() || l.phone.setup is .Some(_) { return }
+    l.phone.setup = .Some(setup.clone())
+    l.offered.push(Wallet { id: PHONE, name: "WalletConnect", icon: "" })
+    let kept = l.phone.kept.clone()
+    l.phone.kept = ""
+    if !kept.is_empty() { phone_restore(mut l, kept) }
+    if l.phone.live is .Some(_) || l.phone.waiting is .Some(_) { join_wallet(mut l, PHONE, l.phone.live is .Some(_)) }
+}
+
+/// The code to show while a phone is being connected.
+pub fn Link.pairing(l: Link) -> Option<Pairing> {
+    let .Some(w) = l.phone.waiting else { return .None }
+    .Some(Pairing { uri: "wc:${w.channel.topic}@2?expiryTimestamp=${w.until}&relay-protocol=irn&symKey=${bare_hex(w.channel.key)}" })
+}
+
+/// The connected wallet's own app, so you can link to it when it has something to confirm. `None` if it's not on
+/// a phone, or didn't say how to open it.
+pub fn Link.phone_app(l: Link) -> Option<App> {
+    if l.chosen != PHONE { return .None }
+    let .Some(s) = l.phone.live else { return .None }
+    if s.app.is_empty() { .None } else { .Some(App { name: s.peer_name.clone(), link: s.app.clone() }) }
+}
+
+/// Stop waiting for a wallet that's being connected.
+pub fn Link.cancel(mut l: Link) {
+    if !l.connecting { return }
+    l.phone.waiting = .None
+    l.phone.connect_call = 0
+    forget(mut l)
+}
+
+/// Tell the phone it's over.
+fn hang_up(mut l: Link) {
+    l.phone.bye = false
+    if l.phone.live is .Some(s) {
+        let c = s.channel.clone()
+        let id = next_id(mut l)
+        publish(mut l, c, "{\"id\":$id,\"jsonrpc\":\"2.0\",\"method\":\"wc_sessionDelete\",\"params\":{\"code\":6000,\"message\":\"User disconnected.\"}}", 1112, 86400, false)
+    }
+    l.phone.live = .None
+    l.phone.errands = []
+}
+
+// Keeping a connection between visits. It stays in this browser, like the wallet's own site data.
+
+fn phone_keep(l: Link) -> str {
+    if l.phone.live is .None && l.phone.waiting is .None { return "" }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("seed"); w.str(hex(l.phone.seed))
+    if l.phone.live is .Some(s) {
+        w.key("live"); w.begin_object()
+        w.key("key"); w.str(hex(s.channel.key))
+        w.key("peer"); w.str(s.peer)
+        w.key("name"); w.str(s.peer_name)
+        w.key("app"); w.str(s.app)
+        w.key("until"); w.u64(s.until)
+        w.key("accounts"); w.begin_array(); for a in s.accounts { w.str(a) }; w.end_array()
+        w.end_object()
+    }
+    if l.phone.waiting is .Some(p) {
+        w.key("waiting"); w.begin_object()
+        w.key("key"); w.str(hex(p.channel.key))
+        w.key("secret"); w.str(hex(p.secret))
+        w.key("propose"); w.i64(p.propose)
+        w.key("until"); w.u64(p.until)
+        w.key("peer"); w.str(p.peer)
+        w.key("session"); w.str(if p.session is .Some(c) { hex(c.key) } else { "" })
+        w.end_object()
+    }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+fn phone_restore(mut l: Link, text: str) {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(v) = parsed else { return }
+    l.phone.seed = unhex(text_at(v, "seed")) ?? []
+    if l.phone.seed.len() != 32 { l.phone.seed = []; return }
+    let live = v.get_view("live")
+    if live is .Some(s) {
+        let key = unhex(text_at(s, "key")) ?? []
+        let until = time_at(s, "until")
+        let accounts: Vec<str> = []
+        let list = s.get_view("accounts")
+        if list is .Some(all) { for i in 0..all.len() { let one = all.at_view(i); if one is .Some(a) { let t = a.as_str() ?? ""; if split_account(t) is .Some(_) { accounts.push(t) } } } }
+        let app = text_at(s, "app")
+        if !is_app_link(app) { app = "" }
+        if key.len() == 32 && until > l.clock && !accounts.is_empty() {
+            l.phone.live = .Some(Session2 { channel: channel_from(key), peer: text_at(s, "peer"), peer_name: text_at(s, "name"), app, accounts, until })
+        }
+    }
+    let waiting = v.get_view("waiting")
+    if waiting is .Some(p) {
+        let key = unhex(text_at(p, "key")) ?? []
+        let secret = unhex(text_at(p, "secret")) ?? []
+        let until = time_at(p, "until")
+        if key.len() == 32 && secret.len() == 32 && until > l.clock && l.phone.live is .None {
+            let agreed = unhex(text_at(p, "session")) ?? []
+            l.phone.waiting = .Some(Waiting { channel: channel_from(key), secret, propose: whole_number(p, "propose"), until, peer: text_at(p, "peer"), session: if agreed.len() == 32 { .Some(channel_from(agreed)) } else { .None } })
+        }
+    }
+}

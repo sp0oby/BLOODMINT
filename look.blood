@@ -104,12 +104,24 @@ header p + p { margin-top: .6em; }
 .piece:focus-visible { outline: 4px solid #fff; outline-offset: -8px; box-shadow: inset 0 0 0 4px #000; }
 .piece.open { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; aspect-ratio: auto; cursor: zoom-out; animation: open .22s ease-out; }
 @keyframes open { from { transform: scale(calc(1 / $cols), calc(1 / $rows)); } }
+/* Connecting a phone. A scanner needs the code dark on white. */
+.qr { display: block; width: min(100%, 264px); background: #fff; color: #000; margin-bottom: 12px; }
+.apps a { color: inherit; }
+.apps li { border-bottom: 1px solid; }
+.apps li a { display: flex; align-items: center; min-height: 44px; }
+.scan + .apps { display: none; }
+@media (pointer: coarse) { .scan { display: none; } .scan + .apps { display: block; } }
+
 /* What you just minted, in place of the sheet. */
 .fresh { align-content: center; grid-template-columns: 1fr; background: #fff; }
 .across-2 { grid-template-columns: repeat(2, 1fr); }
 .across-3 { grid-template-columns: repeat(3, 1fr); }
 .across-4, .across-5 { grid-template-columns: repeat(4, 1fr); }
 .fresh figure { min-width: 0; min-height: 0; animation: land .35s ease-out backwards; }
+.own { align-content: start; overflow: auto; }
+.own figure { animation: none; }
+.own span { display: block; aspect-ratio: 1; }
+.own figcaption { padding: 6px 10px; color: #000; }
 .fresh img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; }
 .ids ~ * { margin-bottom: 14px; }
 .mint dl div { display: grid; grid-template-columns: 8em 1fr; }

@@ -353,6 +353,18 @@ fn event_code(i: Item, mut used: Vec<str>) -> str {
     out.push("\nfn take_${i.short}_event(log: blood3.Log) -> $name fails { blood3.BadData } {\n    if log.topics.len() != $topic || log.topics[0] != blood3.topic(\"${signature(i)}\") { fail blood3.BadData {} }\n")
     if !plain.is_empty() { out.push("    let all = blood3.decode(${kinds_code(plain)}, log.data)?\n") }
     out.push("$steps    $name { ${std.text.join(names, ", ")} }\n}\n")
+    let wants = "c: Contract"
+    let marks: Vec<str> = []
+    marks.push(".Some(blood3.topic(\"${signature(i)}\"))")
+    for p in i.inputs {
+        if !p.indexed { continue }
+        let big = match p.kind { .Bytes | .Text | .List { .. } | .Array { .. } | .Tuple { .. } => true, _ => false }
+        if big { marks.push(".None"); continue }
+        wants.push(", ${p.name}: Option<${type_code(p.kind, p.tuple)}>")
+        marks.push("if ${p.name} is .Some(x) { blood3.topic_of(${kind_code(p.kind)}, ${into_code(p.kind, p.tuple, "x", 0)}) } else { .None }")
+    }
+    out.push("\nfn read_${i.short}_event(move log: blood3.Log) -> Option<$name> {\n    let one: Option<$name> = try take_${i.short}_event(log)\n    one\n}\n")
+    out.push("\n/// Past `${i.name}` events, for `Link.past`. Pass `.None` for a value that can be anything.\npub fn Contract.${i.short}_search($wants) -> blood3.Search<$name> {\n    blood3.Search { at: c.at, topics: [${std.text.join(marks, ", ")}], read: read_${i.short}_event }\n}\n")
     out.push("\n/// Every `${i.name}` event this contract left in `logs`.\npub fn Contract.${i.short}_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<$name> {\n    let out: Vec<$name> = []\n    for log in logs {\n        if log.address != c.at { continue }\n        let one: Option<$name> = try take_${i.short}_event(log)\n        if one is .Some(event) { out.push(event.clone()) }\n    }\n    out\n}\n")
     out
 }

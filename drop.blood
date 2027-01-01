@@ -28,6 +28,14 @@ pub fn drop() -> Drop {
         // gateway. For metadata on your own server, write that server's address instead.
         gateway: "https://ipfs.io",
 
+        // The block your contract was deployed in. With it, people can look at every piece they own, not just
+        // the ones they minted a moment ago. 0 turns that off.
+        first_block: 0,
+
+        // A free project ID from https://dashboard.walletconnect.com lets people connect a wallet app on their
+        // phone. Allow only your own domain there. Empty turns it off.
+        walletconnect: "",
+
         // "contract" points at your contract on the explorer.
         links: [
             Link { label: "Contract", to: "contract" },

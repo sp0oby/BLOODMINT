@@ -1,0 +1,157 @@
+namespace blood3
+
+// Past events. An RPC won't search the whole chain at once, so this asks in stretches, shrinks them when
+// the RPC refuses, and keeps up with new blocks after that.
+
+/// Where to start looking.
+@derive(Copy, Eq, Show)
+pub enum Since {
+    /// Usually the block the contract was deployed in.
+    Block { n: u64 },
+    /// This many blocks before the newest one.
+    Last { blocks: u64 },
+}
+
+/// One past event, and where it happened.
+@derive(Eq, Show)
+pub struct Found<T> {
+    event: T,
+    block: u64,
+    /// The transaction's hash.
+    tx: str,
+}
+
+/// What a search has turned up.
+@derive(Eq, Show)
+pub struct Past<T> {
+    /// Oldest first.
+    found: Vec<Found<T>>,
+    /// Everything up to the newest block has been searched.
+    complete: bool,
+    /// The RPC keeps refusing. It's tried again in a while.
+    stuck: bool,
+}
+
+struct Entry { log: Log, block: u64, tx: str }
+
+struct Scan {
+    key: str,
+    rpc: str,
+    filter: str,
+    since: Since,
+    round: u64,
+    waiting: bool,
+    stuck: bool,
+    first: Option<u64>,
+    /// The last block searched.
+    done: Option<u64>,
+    /// Blocks to ask for at once, and the most the RPC has shown it will take.
+    width: u64,
+    most: u64,
+    entries: Vec<Entry>,
+}
+
+/// Blocks searched again each time, in case the chain reorganised.
+const AGAIN: u64 = 12
+const NARROWEST: u64 = 64
+
+fn Search.filter<T>(s: Search<T>) -> str {
+    let marks: Vec<str> = []
+    for t in s.topics { if t is .Some(b) { marks.push("\"${hex(b)}\"") } else { marks.push("null") } }
+    "\"address\":\"${s.at.lower()}\",\"topics\":[${std.text.join(marks, ",")}]"
+}
+
+/// Past events that match `search`, and new ones as they happen.
+pub fn Link.past<T: std.Storable + std.Clone>(mut l: Link, search: Search<T>, since: Since) -> Past<T> { let c = l.chain.clone(); l.past_on(c, search, since) }
+
+/// `past` on another chain.
+pub fn Link.past_on<T: std.Storable + std.Clone>(mut l: Link, c: Chain, search: Search<T>, since: Since) -> Past<T> {
+    for t in search.topics { if t is .Some(b) { if b.is_empty() { return Past { found: [], complete: true, stuck: false } } } }
+    let filter = search.filter()
+    let key = "${c.rpc} $since $filter"
+    let _ = look_at(mut l, "rpc", c.rpc, "eth_blockNumber", "[]", true)
+    for i in 0..l.scans.len() {
+        if l.scans[i].key != key { continue }
+        l.scans[i].round = l.round
+        let found: Vec<Found<T>> = []
+        let read = search.read
+        for k in 0..l.scans[i].entries.len() {
+            let e = l.scans[i].entries[k].clone()
+            let log = e.log.clone()
+            let got = read(move log)
+            if got is .Some(event) { found.push(Found { event: event.clone(), block: e.block, tx: e.tx.clone() }) }
+        }
+        let head = head_of(l, c.rpc) ?? 0
+        let complete = if l.scans[i].done is .Some(d) { d + AGAIN >= head && head > 0 || d >= head && head > 0 } else { false }
+        return Past { found, complete, stuck: l.scans[i].stuck }
+    }
+    l.scans.push(Scan { key, rpc: c.rpc.clone(), filter, since, round: l.round, waiting: false, stuck: false, first: .None, done: .None, width: 1 << 40, most: 1 << 40, entries: [] })
+    Past { found: [], complete: false, stuck: false }
+}
+
+fn minus(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+/// The newest block, once it's known.
+pub fn Link.block(mut l: Link) -> Option<u64> {
+    let .Some(raw) = look(mut l, "rpc", "eth_blockNumber", "[]") else { return .None }
+    let .Some(n) = parse_quantity(raw) else { return .None }
+    .Some(n.to_u64_saturating())
+}
+
+fn head_of(l: Link, rpc: str) -> Option<u64> {
+    for s in l.slots { if s.rpc == rpc && s.method == "eth_blockNumber" { if parse_quantity(s.answer ?? "") is .Some(n) { return .Some(n.to_u64_saturating()) } } }
+    .None
+}
+
+/// Ask for the next stretch of every search the page is using.
+fn scan_on(mut l: Link) {
+    let kept: Vec<Scan> = []
+    for s in l.scans { if s.round == l.round || s.waiting { kept.push(s.clone()) } }
+    l.scans = move kept
+    for i in 0..l.scans.len() {
+        let s = l.scans[i].clone()
+        if s.round != l.round || s.waiting || s.stuck { continue }
+        let .Some(head) = head_of(l, s.rpc) else { continue }
+        let first = s.first ?? match s.since { .Block { n } => n, .Last { blocks } => minus(head, blocks) }
+        l.scans[i].first = .Some(first)
+        let from = first
+        if s.done is .Some(d) {
+            if d >= head { continue }
+            // While it's catching up there's no need to look twice.
+            from = if head - d > AGAIN * 4 { d + 1 } else { std.num.max(first, minus(d + 1, AGAIN)) }
+        }
+        if from > head { continue }
+        let to = std.num.min(head, from + s.width - 1)
+        l.scans[i].waiting = true
+        let params = "[{${s.filter},\"fromBlock\":\"${quantity(uint.U256.from_u64(from))}\",\"toBlock\":\"${quantity(uint.U256.from_u64(to))}\"}]"
+        ask_at(mut l, "rpc", s.rpc, "eth_getLogs", params, .Logs { key: s.key.clone(), from, to })
+    }
+}
+
+fn take_logs(mut l: Link, key: str, from: u64, to: u64, ok: bool, v: std.json.Value) {
+    for i in 0..l.scans.len() {
+        if l.scans[i].key != key { continue }
+        l.scans[i].waiting = false
+        if !ok || !v.is_array() {
+            let tried = to - from + 1
+            if tried <= NARROWEST { l.scans[i].stuck = true; l.scans[i].most = 1 << 40; l.scans[i].width = 2048; return }
+            l.scans[i].most = tried - 1
+            l.scans[i].width = std.num.max(NARROWEST, tried / 4)
+            return
+        }
+        let kept: Vec<Entry> = []
+        for e in l.scans[i].entries { if e.block < from || e.block > to { kept.push(e.clone()) } }
+        for k in 0..v.len() {
+            let one = v.at_view(k)
+            if one is .Some(x) {
+                let .Some(log) = log_in(x) else { continue }
+                let .Some(n) = parse_quantity(text_at(x, "blockNumber")) else { continue }
+                kept.push(Entry { log, block: n.to_u64_saturating(), tx: text_at(x, "transactionHash") })
+            }
+        }
+        l.scans[i].entries = move kept
+        l.scans[i].done = .Some(to)
+        l.scans[i].width = std.num.min(l.scans[i].most, l.scans[i].width * 2)
+        return
+    }
+}

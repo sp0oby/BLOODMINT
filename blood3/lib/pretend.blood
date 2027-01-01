@@ -8,6 +8,27 @@ pub fn Call.asks<T>(c: Call, read: Read<T>) -> bool {
     c.method == "eth_call" && c.params.contains("\"to\":\"${read.to.lower()}\",\"data\":\"${hex(data)}\"")
 }
 
+/// Whether this request is looking for `search` among past events.
+pub fn Call.searches<T>(c: Call, search: Search<T>) -> bool {
+    c.method == "eth_getLogs" && c.params.contains(search.filter())
+}
+
+/// The answer to "what's the newest block?", which every search asks first.
+pub fn answer_block(n: u64) -> str { "\"${quantity(uint.U256.from_u64(n))}\"" }
+
+/// The answer to a search: events, all in one block.
+pub fn answer_events(logs: Vec<Log>, block: u64) -> str {
+    let all: Vec<str> = []
+    for l in logs { all.push("{${log_body(l)},\"blockNumber\":\"${quantity(uint.U256.from_u64(block))}\",\"transactionHash\":\"0x0000000000000000000000000000000000000000000000000000000000000000\"}") }
+    "[${std.text.join(all, ",")}]"
+}
+
+fn log_body(l: Log) -> str {
+    let topics: Vec<str> = []
+    for t in l.topics { topics.push("\"${hex(t)}\"") }
+    "\"address\":\"${l.address.lower()}\",\"data\":\"${hex(l.data)}\",\"topics\":[${std.text.join(topics, ",")}]"
+}
+
 /// A contract's answer holding one number.
 pub fn answer_number(n: u64) -> str { answer_values([.Uint { bits: 256 }], [of_u64(n)]) }
 
@@ -22,22 +43,7 @@ pub fn answer_account(a: Address) -> str { "[\"${a.lower()}\"]" }
 
 /// The network's answer about a finished transaction.
 pub fn answer_receipt(logs: Vec<Log>) -> str {
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.key("status"); w.str("0x1")
-    w.key("logs")
-    w.begin_array()
-    for l in logs {
-        w.begin_object()
-        w.key("address"); w.str(l.address.lower())
-        w.key("data"); w.str(hex(l.data))
-        w.key("topics")
-        w.begin_array()
-        for t in l.topics { w.str(hex(t)) }
-        w.end_array()
-        w.end_object()
-    }
-    w.end_array()
-    w.end_object()
-    std.json.Writer.finish(move w)
+    let all: Vec<str> = []
+    for l in logs { all.push("{${log_body(l)}}") }
+    "{\"status\":\"0x1\",\"logs\":[${std.text.join(all, ",")}]}"
 }

@@ -3,10 +3,12 @@ namespace blood3.kit
 /// The only JavaScript. Browsers hand wallets to JavaScript alone, so something has to carry the
 /// messages. It decides nothing: Blood says what to ask and what to show.
 pub const HOST_JS: str = r##"// Made by Blood3. The page itself is page.wasm, written in Blood.
-const root = document.querySelector("#page"), rpc = root.dataset.rpc, wallets = new Map();
+const root = document.querySelector("#page"), wallets = new Map();
 const store = { get: () => { try { return localStorage.getItem("wallet") } catch { return null } },
   set: (id) => { try { id ? localStorage.setItem("wallet", id) : localStorage.removeItem("wallet") } catch {} } };
-let step, watching = false, beat = false, wallet = "";
+const keep = { get: () => { try { return localStorage.getItem("blood3") ?? "" } catch { return "" } },
+  set: (text) => { try { text ? localStorage.setItem("blood3", text) : localStorage.removeItem("blood3") } catch {} } };
+let socket = null, kept = "", step, watching = false, beat = false, wallet = "";
 
 // Make `old` match `now`, touching only what differs, so focus and typing survive.
 function patch(old, now) {
@@ -50,9 +52,14 @@ function tell(message) {
   children(root, new DOMParser().parseFromString(out.html, "text/html").body);
   watching = out.watch;
   if (out.wallet !== wallet) { wallet = out.wallet; if (wallet) store.set(wallet) }
+  if (out.keep !== kept) { kept = out.keep; keep.set(kept) }
+  if (out.socket && !socket) dial(out.socket);
+  for (const text of out.send) if (socket?.readyState === 1) socket.send(text);
+  if (out.hang && socket) hangUp();
   const back = (replies) => tell({ kind: "replies", replies });
-  const chain = out.calls.filter((c) => c.via === "rpc");
-  if (chain.length) askChain(chain).then(back);
+  const chains = {};
+  for (const c of out.calls) if (c.via === "rpc") (chains[c.rpc] ??= []).push(c);
+  for (const rpc in chains) askChain(rpc, chains[rpc]).then(back);
   for (const c of out.calls) if (c.via !== "rpc") askOne(c).then((r) => back([r]));
   if (out.beat && !beat) { beat = true; setTimeout(() => { beat = false; tell({ kind: "beat" }) }, 600) }
 }
@@ -61,14 +68,14 @@ function tell(message) {
 const failure = (e) => ({ code: Number.isSafeInteger(e?.code) ? e.code : 0, message: String(e?.message ?? e ?? ""),
   data: [e?.data, e?.data?.data, e?.data?.originalError?.data].find((d) => typeof d === "string") ?? "" });
 const reply = (id, r) => r && "result" in r ? { id, result: r.result } : { id, error: failure(r?.error) };
-const post = async (body) => (await fetch(rpc, { method: "POST", headers: { "content-type": "application/json" },
+const post = async (rpc, body) => (await fetch(rpc, { method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify(body), signal: AbortSignal.timeout(15000) })).json();
-async function askChain(calls) {
+async function askChain(rpc, calls) {
   const body = calls.map(({ id, method, params }) => ({ jsonrpc: "2.0", id, method, params }));
   try {
-    const all = await post(body);
+    const all = await post(rpc, body);
     if (Array.isArray(all)) return calls.map((c) => reply(c.id, all.find((r) => r.id === c.id)));
-    return await Promise.all(body.map(async (one) => reply(one.id, await post(one)))); // no batches here
+    return await Promise.all(body.map(async (one) => reply(one.id, await post(rpc, one)))); // no batches here
   } catch (e) { return calls.map((c) => ({ id: c.id, error: failure(e) })) }
 }
 async function askOne({ id, via, wallet, method, params }) {
@@ -88,6 +95,22 @@ function found(id, name, icon, provider) {
   if (id === store.get()) tell({ kind: "resume", id });
 }
 
+// The line to a phone wallet. Everything on it is sealed and opened in Blood.
+function hangUp() { const s = socket; socket = null; s.onopen = s.onmessage = s.onclose = null; s.close(); tell({ kind: "socket", state: "closed" }) }
+function dial(address) {
+  try { socket = new WebSocket(address) } catch { return setTimeout(() => tell({ kind: "socket", state: "closed" })) }
+  const s = socket;
+  s.onopen = () => tell({ kind: "socket", state: "open" });
+  s.onmessage = ({ data }) => tell({ kind: "socket", state: "text", text: String(data) });
+  // Redialled on the next tick, if it's still wanted.
+  s.onclose = () => { if (socket === s) { socket = null; setTimeout(() => tell({ kind: "socket", state: "closed" }), 1500) } };
+}
+// Phones drop the line while you're in another app, often without saying so.
+let left = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) left = Date.now(); else if (step) { if (socket && Date.now() - left > 2000) hangUp(); tell({ kind: "tick" }) }
+});
+
 // What visitors do.
 const act = (e, what) => {
   const el = e.target.closest?.(`[data-${what}]`);
@@ -103,7 +126,9 @@ addEventListener("keydown", (e) => {
 
 load().then((ready) => {
   step = ready;
-  tell({ kind: "start", host: location.host, page: location.origin + location.pathname });
+  kept = keep.get();
+  const luck = "0x" + [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  tell({ kind: "start", host: location.host, page: location.origin + location.pathname, luck, kept });
   addEventListener("eip6963:announceProvider", ({ detail }) => {
     const { rdns, name, icon } = detail?.info ?? {};
     if (detail?.provider) found(String(rdns ?? ""), String(name ?? "Wallet"), String(icon ?? ""), detail.provider);

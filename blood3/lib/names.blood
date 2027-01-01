@@ -1,0 +1,99 @@
+namespace blood3
+
+// ENS names, through ENS's Universal Resolver, which knows both old names and ones that moved to ENSv2.
+// It lives on Ethereum and on Sepolia, so these take the chain to ask.
+
+const RESOLVER: str = "0xeeeeeeee14d718c2b47d9923deab1335e144eeee"
+
+/// Where a name points.
+@derive(Copy, Eq, Show)
+pub enum Named {
+    Looking,
+    Found { address: Address },
+    /// Nobody has it, it points nowhere, or its records are kept off chain, which Blood3 doesn't follow.
+    Missing,
+}
+
+/// Names made only of `a` to `z`, digits, `-` and `_`. Other names can contain letters that look like
+/// these, and telling them apart safely takes rules Blood3 doesn't have yet.
+fn is_plain_name(s: str) -> bool {
+    if s.is_empty() || s.len() > 255 || s.starts_with(".") || s.ends_with(".") || s.contains("..") || !s.contains(".") { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '.') { return false }
+    }
+    true
+}
+
+/// The ENS hash of a name.
+pub fn namehash(name: str) -> Vec<u8> {
+    let node: Vec<u8> = []
+    for _ in 0..32u64 { node.push(0) }
+    if name.is_empty() { return node }
+    let parts: Vec<str> = []
+    for p in name.split(".") { parts.push(p.clone()) }
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        node.push_bytes(std.crypto.keccak256(std.bytes.of_str(parts[i])))
+        node = std.crypto.keccak256(node).to_vec()
+    }
+    node
+}
+
+/// The form names take in calls: each part with its length in front, then a zero.
+fn packed_name(name: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in name.split(".") {
+        out.push(std.num.min(p.len(), 255).to_u8())
+        out.push_bytes(std.bytes.of_str(p))
+    }
+    out.push(0)
+    out
+}
+
+/// What viem sends here. It only matters for records kept off chain.
+fn gateways() -> Value { .Many { v: [of_text("x-batch-gateway:true")] } }
+
+/// `resolve` wraps one answer in another.
+fn an_address(move data: Vec<u8>) -> Option<Address> {
+    let all: Option<Vec<Value>> = try decode([.Bytes, .Address], data)
+    let .Some(v) = all else { return .None }
+    let inner: Option<Vec<u8>> = try as_bytes(v[0])
+    let .Some(raw) = inner else { return .None }
+    let one: Option<Vec<Value>> = try decode([.Address], raw)
+    let .Some(w) = one else { return .None }
+    let out: Option<Address> = try as_address(w[0])
+    out
+}
+
+fn a_name(move data: Vec<u8>) -> Option<str> {
+    let all: Option<Vec<Value>> = try decode([.Text, .Address, .Address], data)
+    let .Some(v) = all else { return .None }
+    let out: Option<str> = try as_text(v[0])
+    out
+}
+
+/// Where `name`, such as `vitalik.eth`, points.
+pub fn Link.address_of(mut l: Link, name: str, ens: Chain) -> Named {
+    let low = std.text.ascii_lower_str(name)
+    if !is_plain_name(low) { return .Missing }
+    for p in low.split(".") { if p.len() > 63 { return .Missing } }
+    let wants = call_data("addr(bytes32)", [.Fixed { size: 32 }], [.Bytes { v: namehash(low) }]) ?? []
+    let data = call_data("resolveWithGateways(bytes,bytes,string[])", [.Bytes, .Bytes, .List { of: [.Text] }], [.Bytes { v: packed_name(low) }, .Bytes { v: wants }, gateways()])
+    let to = l.maybe(ens, Read<Address> { to: Address.parse(RESOLVER) ?? ZERO_ADDRESS, data, answer: an_address })
+    let .Some(address) = to.value else { return if to.settled { .Missing } else { .Looking } }
+    if address == ZERO_ADDRESS { .Missing } else { .Found { address } }
+}
+
+/// The name an account goes by, once it's known. Anyone can claim any name for themselves, so this only
+/// returns one that points back at the account.
+pub fn Link.name_of(mut l: Link, who: Address, ens: Chain) -> Option<str> {
+    let bytes: Vec<u8> = []
+    for b in who.bytes { bytes.push(b) }
+    let data = call_data("reverseWithGateways(bytes,uint256,string[])", [.Bytes, .Uint { bits: 256 }, .List { of: [.Text] }], [.Bytes { v: bytes }, of_u64(60), gateways()])
+    let claimed = l.maybe(ens, Read<str> { to: Address.parse(RESOLVER) ?? ZERO_ADDRESS, data, answer: a_name })
+    let .Some(name) = claimed.value else { return .None }
+    if !is_plain_name(name) || l.address_of(name, ens) != (Named.Found { address: who }) { return .None }
+    .Some(name)
+}

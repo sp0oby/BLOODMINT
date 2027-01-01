@@ -14,6 +14,21 @@ pub struct Write {
     to: Address,
     data: Option<Vec<u8>>,
     value: uint.U256,
+    /// The wallet chooses these unless you do. See `Write.gas` and `Write.fees`.
+    gas: Option<u64> = .None,
+    max_fee: Option<uint.U256> = .None,
+    tip: Option<uint.U256> = .None,
+}
+
+/// Set the gas limit yourself.
+pub fn Write.gas(w: Write, limit: u64) -> Write { let out = w.clone(); out.gas = .Some(limit); out }
+
+/// Set the most to pay per unit of gas, and how much of it goes to the block's builder. Both in wei.
+pub fn Write.fees(w: Write, most: uint.U256, tip: uint.U256) -> Write {
+    let out = w.clone()
+    out.max_fee = .Some(most)
+    out.tip = .Some(tip)
+    out
 }
 
 /// A call to a `payable` function. Only these can carry coins.
@@ -44,6 +59,22 @@ pub struct Log {
     address: Address,
     topics: Vec<Vec<u8>>,
     data: Vec<u8>,
+}
+
+/// A question about past events, made by a generated function such as `nft.transfer_search(...)`.
+/// Give it to `Link.past`.
+pub struct Search<T> {
+    at: Address,
+    /// What each topic has to be. `None` matches anything, and `Some([])` matches nothing.
+    topics: Vec<Option<Vec<u8>>>,
+    read: fn(move Log) -> Option<T>,
+}
+
+/// A 32-byte topic holding one indexed value.
+pub fn topic_of(kind: Kind, v: Value) -> Option<Vec<u8>> {
+    let out: Option<Vec<u8>> = try encode([kind.clone()], [v.clone()])
+    // A value that doesn't fit its type can't have been in any event.
+    .Some(out ?? [])
 }
 
 /// The hash in an event's first topic.

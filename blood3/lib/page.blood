@@ -18,6 +18,9 @@ pub trait Page {
     /// A visitor did something.
     fn on(mut p: Self, mut link: Link, event: Event)
 
+    /// Let people connect a wallet on their phone. The site has to allow the relay: `allow: [blood3.RELAY]`.
+    fn walletconnect(_p: Self) -> Option<WalletConnect> { .None }
+
     /// Answer a request without a chain or a wallet, as JSON. For demos and tests: return `None` and
     /// the request goes out for real.
     fn pretend(mut p: Self, _link: Link, _call: Call) -> Option<str> { .None }
@@ -71,18 +74,31 @@ pub fn read<P: Page + std.Storable>(session: u64, mut out: [u8]) -> u32 {
 fn advance<P: Page + std.Storable>(mut s: Session<P>, msg: std.json.Value) -> str {
     s.link.calls = []
     s.link.round += 1
-    if text_at(msg, "kind") == "beat" {
+    let kind = text_at(msg, "kind")
+    // Pages without WalletConnect don't carry any of its code.
+    let phone = s.page.walletconnect()
+    if kind == "beat" {
         let held = s.held.clone()
         s.held = []
         for h in held {
             let parsed: Option<std.json.Value> = try std.json.Value.parse(h)
             if parsed is .Some(v) { let _ = take(mut s.link, v) }
         }
+    } else if kind == "socket" {
+        if phone is .Some(_) { let (state, text) = (text_at(msg, "state"), text_at(msg, "text")); on_socket(mut s.link, state, text) }
     } else if !take(mut s.link, msg) {
         s.page.on(mut s.link, Event { name: text_at(msg, "name"), value: text_at(msg, "value") })
     }
+    if phone is .Some(setup) {
+        offer_phone(mut s.link, setup)
+        if kind == "tick" { phone_tick(mut s.link) }
+    }
     let body = s.page.view(mut s.link)
     settle(mut s.link)
+    if phone is .Some(_) {
+        if s.link.phone.bye { hang_up(mut s.link) }
+        phone_calls(mut s.link)
+    }
     let w = std.json.Writer.new()
     w.begin_object()
     w.key("calls")
@@ -96,6 +112,7 @@ fn advance<P: Page + std.Storable>(mut s: Session<P>, msg: std.json.Value) -> st
         w.key("id"); w.u64(c.id)
         w.key("via"); w.str(c.via)
         w.key("wallet"); w.str(s.link.chosen)
+        w.key("rpc"); w.str(c.rpc)
         w.key("method"); w.str(c.method)
         w.key("params"); w.raw(c.params) ?? w.null()
         w.end_object()
@@ -104,8 +121,17 @@ fn advance<P: Page + std.Storable>(mut s: Session<P>, msg: std.json.Value) -> st
     w.key("beat"); w.bool(!s.held.is_empty())
     // So the browser can offer the same wallet next time.
     w.key("wallet"); w.str(if s.link.who is .Some(_) { s.link.chosen.clone() } else { "" })
-    // Keep watching for the receipt even when the tab is hidden.
-    w.key("watch"); w.bool(s.link.now is .Sent { .. })
+    // Keep watching for the receipt, or for a phone, even when the tab is hidden.
+    w.key("watch"); w.bool(s.link.now is .Sent { .. } || s.link.phone.waiting is .Some(_) || !s.link.phone.errands.is_empty())
+    let socket = ""
+    let wants = false
+    let keep = ""
+    if phone is .Some(_) { socket = phone_socket(mut s.link); wants = phone_wants_socket(s.link); keep = phone_keep(s.link) }
+    w.key("socket"); w.str(socket)
+    w.key("hang"); w.bool(!wants)
+    w.key("send"); w.begin_array(); for t in s.link.phone.send.clone() { w.str(t) }; w.end_array()
+    s.link.phone.send = []
+    w.key("keep"); w.str(keep)
     w.key("html"); w.str(body.as_str())
     w.end_object()
     std.json.Writer.finish(move w)

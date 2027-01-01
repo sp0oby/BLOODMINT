@@ -15,6 +15,8 @@ pub struct Drop {
     color: str,
     chain: blood3.Chain,
     gateway: str,
+    first_block: u64,
+    walletconnect: str,
     links: Vec<Link>,
 }
 
@@ -47,6 +49,7 @@ pub fn Drop.problem(d: Drop) -> Option<str> {
         if !a.is_empty() && (!blood3.kit.is_web_address(a) || a.ends_with("/")) { return .Some("\"$a\" must be a full https:// address with no / at the end") }
     }
     if !blood3.kit.is_web_address(d.gateway) { return .Some("gateway \"${d.gateway}\" must be a full https:// address") }
+    for i in 0..d.walletconnect.len() { let b = d.walletconnect.byte(i); if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'z') { return .Some("walletconnect \"${d.walletconnect}\" isn't a project ID") } }
     for l in d.links { if l.to != "contract" && !blood3.kit.is_web_address(l.to) { return .Some("the link \"${l.to}\" must be a full https:// address") } }
     .None
 }
