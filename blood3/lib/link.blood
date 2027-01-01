@@ -101,11 +101,14 @@ fn inert_image(src: str, alt: str) -> html.Html {
     }) })
 }
 
+/// Up to `most` bytes from the front, in lowercase. It never cuts a letter in half.
+fn start_of(s: str, most: u64) -> str { std.text.ascii_lower_str(s[0..s.floor_char_boundary(std.num.min(s.len(), most))].clone()) }
+
 /// `html` refuses every `data:` address written as text, because some can run code. A picture inside an
 /// `img` can't, so wallet logos are let through if that's all they are.
 fn safe_icon(raw: str, most: u64 = 200_000) -> str {
     let s = raw.trim().clone()
-    let low = std.text.ascii_lower_str(s[0..std.num.min(s.len(), 24)].clone())
+    let low = start_of(s, 24)
     let known = false
     for kind in ["svg+xml", "png", "jpeg", "jpg", "webp", "gif", "avif"] {
         if low.starts_with("data:image/$kind,") || low.starts_with("data:image/$kind;") { known = true }

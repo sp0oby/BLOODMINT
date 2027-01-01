@@ -78,8 +78,7 @@ fn advance<P: Page + std.Storable>(mut s: Session<P>, msg: std.json.Value) -> st
     // Pages without WalletConnect don't carry any of its code.
     let phone = s.page.walletconnect()
     if kind == "beat" {
-        let held = s.held.clone()
-        s.held = []
+        let held = std.mem.take(mut s.held)
         for h in held {
             let parsed: Option<std.json.Value> = try std.json.Value.parse(h)
             if parsed is .Some(v) { let _ = take(mut s.link, v) }

@@ -14,7 +14,7 @@
 </div>
 
 > [!WARNING]
-> **BloodMint is early (`0.6.2`) and will change, with no backward compatibility before `1.0`.**
+> **BloodMint is early (`0.6.3`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. Neither the page nor the sample contract is audited. Try your whole mint on a testnet first.
 
 Fork it, edit one file, and get a static mint page you can host anywhere. The page, its style and its settings are all Blood: no HTML, CSS or JavaScript files, and no npm.
@@ -67,6 +67,8 @@ You also need an IPFS service for the art, [Foundry](https://getfoundry.sh) to d
    curl -fsSL https://blood-lang.org/install.sh | sh
    export PATH="$HOME/.blood/bin:$PATH"
    ```
+
+   If you get a newer Blood than `0.0.30`, that's fine. This repo asks for `0.0.30`, and Blood offers to download it. Say yes, or run `blood toolchain install 0.0.30`.
 
 2. Fork this repo, clone your fork, and start it:
 
@@ -305,7 +307,7 @@ Then run `blood check`. If a name differs from the sample contract, it points at
 | `demo.blood` | The pretend chain and wallet, also used by the tests |
 | `nft/nft.blood` | The contract as typed Blood functions, made from its ABI |
 | `main.blood`, `settings.blood`, `color.blood` | The commands, the checks, and the colors picked from the art |
-| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.4.0`, the library that talks to wallets and the chain |
+| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.4.1`, the library that talks to wallets and the chain |
 
 Browsers only let JavaScript talk to wallets, so the finished site has one script of about 150 lines. It comes from Blood3, carries messages and makes no decisions.
 
@@ -328,6 +330,11 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 No code is copied from other Blood projects.
 
 ## Changelog
+
+**0.6.3**
+
+- Blood3 0.4.1: art with accents or emoji in its address can't stop the page anymore.
+- The repo now names the Blood version it needs, so a newer Blood still builds it.
 
 **0.6.2**
 

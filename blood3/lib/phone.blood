@@ -504,7 +504,7 @@ fn phone_call(mut l: Link, c: Call) {
         },
         "eth_chainId" => {
             let id: u64 = 0
-            if phone_allows(l, l.chain.id) { id = l.chain.id } else if l.phone.live is .Some(s) { if split_account(s.accounts[0]) is .Some(both) { let (n, _) = both; id = n } }
+            if phone_allows(l, l.chain.id) { id = l.chain.id } else if l.phone.live is .Some(s) { if split_account(if s.accounts.is_empty() { "" } else { s.accounts[0].clone() }) is .Some(both) { let (n, _) = both; id = n } }
             reply_to(mut l, c.id, true, "\"${quantity(uint.U256.from_u64(id))}\"")
         },
         "wallet_switchEthereumChain" => if phone_allows(l, l.chain.id) { reply_to(mut l, c.id, true, "null") } else { reply_to(mut l, c.id, false, NOT_ALLOWED) },
@@ -541,8 +541,7 @@ fn on_socket(mut l: Link, state: str, text: str) {
             let topics: Vec<str> = []
             if l.phone.waiting is .Some(w) { topics.push(w.channel.topic.clone()); if w.session is .Some(c) { topics.push(c.topic.clone()) } }
             if l.phone.live is .Some(s) { topics.push(s.channel.topic.clone()) }
-            let old = l.phone.unsure.clone()
-            l.phone.unsure = []
+            let old = std.mem.take(mut l.phone.unsure)
             for t in topics { listen(mut l, t) }
             if !topics.is_empty() {
                 let names: Vec<str> = []

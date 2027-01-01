@@ -4,7 +4,7 @@ This is an NFT mint page written in Blood, forked from BloodMint. The person you
 
 ## Before you start
 
-1. Load the language first: read `~/.blood/toolchains/*/share/skill/SKILL.md`. Blood is new, so don't guess its syntax.
+1. Load the language first: read `~/.blood/toolchains/*/share/skill/SKILL.md`. Blood is new, so don't guess its syntax. If Blood says version `0.0.30` isn't installed, run `blood toolchain install 0.0.30`.
 2. Read `drop.blood`, `look.blood` and `page.blood`. They're short.
 3. Look at every image in `art/`. The page should come from the art: its colors, its mood, its period.
 4. Ask for anything you can't see: the name, one or two sentences about the drop, links, and the contract address.

@@ -90,17 +90,20 @@ pub fn Link.past_on<T: std.Storable + std.Clone>(mut l: Link, c: Chain, search: 
     Past { found: [], complete: false, stuck: false }
 }
 
+/// No chain gets near 2^48 blocks. An RPC that says so is wrong, and the sums here have to stay in range.
+fn block_number(n: uint.U256) -> u64 { std.num.min(n.to_u64_saturating(), 1 << 48) }
+
 fn minus(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
 
 /// The newest block, once it's known.
 pub fn Link.block(mut l: Link) -> Option<u64> {
     let .Some(raw) = look(mut l, "rpc", "eth_blockNumber", "[]") else { return .None }
     let .Some(n) = parse_quantity(raw) else { return .None }
-    .Some(n.to_u64_saturating())
+    .Some(block_number(n))
 }
 
 fn head_of(l: Link, rpc: str) -> Option<u64> {
-    for s in l.slots { if s.rpc == rpc && s.method == "eth_blockNumber" { if parse_quantity(s.answer ?? "") is .Some(n) { return .Some(n.to_u64_saturating()) } } }
+    for s in l.slots { if s.rpc == rpc && s.method == "eth_blockNumber" { if parse_quantity(s.answer ?? "") is .Some(n) { return .Some(block_number(n)) } } }
     .None
 }
 
@@ -113,7 +116,7 @@ fn scan_on(mut l: Link) {
         let s = l.scans[i].clone()
         if s.round != l.round || s.waiting || s.stuck { continue }
         let .Some(head) = head_of(l, s.rpc) else { continue }
-        let first = s.first ?? match s.since { .Block { n } => n, .Last { blocks } => minus(head, blocks) }
+        let first = s.first ?? match s.since { .Block { n } => std.num.min(n, 1 << 48), .Last { blocks } => minus(head, blocks) }
         l.scans[i].first = .Some(first)
         let from = first
         if s.done is .Some(d) {
@@ -147,7 +150,7 @@ fn take_logs(mut l: Link, key: str, from: u64, to: u64, ok: bool, v: std.json.Va
             if one is .Some(x) {
                 let .Some(log) = log_in(x) else { continue }
                 let .Some(n) = parse_quantity(text_at(x, "blockNumber")) else { continue }
-                kept.push(Entry { log, block: n.to_u64_saturating(), tx: text_at(x, "transactionHash") })
+                kept.push(Entry { log, block: block_number(n), tx: text_at(x, "transactionHash") })
             }
         }
         l.scans[i].entries = move kept

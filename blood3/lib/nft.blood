@@ -95,9 +95,9 @@ pub fn read_piece(json: str, gateway: str) -> Option<Piece> {
     let .Some(v) = parsed else { return .None }
     let found = text_at(v, "image")
     if found.is_empty() { found = text_at(v, "image_url") }
-    let image = if std.text.ascii_lower_str(found[0..std.num.min(found.len(), 5)].clone()) == "data:" { safe_icon(found, 4_000_000) } else { web_address(found, gateway) }
+    let image = if start_of(found, 5) == "data:" { safe_icon(found, 4_000_000) } else { web_address(found, gateway) }
     let moving = text_at(v, "animation_url")
-    let animation = if moving.is_empty() || std.text.ascii_lower_str(moving[0..std.num.min(moving.len(), 5)].clone()) == "data:" { "" } else { web_address(moving, gateway) }
+    let animation = if moving.is_empty() || start_of(moving, 5) == "data:" { "" } else { web_address(moving, gateway) }
     // Some pieces are only a video.
     if image.is_empty() && animation.is_empty() { return .None }
     let traits: Vec<Trait> = []
