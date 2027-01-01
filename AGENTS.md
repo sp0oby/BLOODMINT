@@ -20,13 +20,14 @@ This is an NFT mint page written in Blood, forked from BloodMint. The person you
 | The lines people can open | `notes` in `drop.blood` |
 | The numbers and the color strip | `facts`, `phases` and `latest` in `page.blood` |
 | Connecting a phone | `walletconnect` in `drop.blood`, and where `link.pairing()` is used in `view` |
-| What people see after they mint | `.Done` in `view` in `page.blood`, and `.fresh` in `look.blood` |
+| The live wall, and people's own pieces | `live`, `pieces` and `look_at` in `page.blood`, and `.live`, `.own` and `.solo` in `look.blood` |
 | The library | Leave `blood3/` alone |
 
 ## Rules that keep it working
 
 - Keep every `data-on`, `data-key` and `data-forget` in `page.blood`. They connect the buttons to the code.
 - Keep the class names, or change them in both `look.blood` and `page.blood`.
+- Nothing in the panel should move while someone mints. Messages go in `.slot`, which always takes one line.
 - Keep the price on or next to the mint button, and keep the `.note` line. People need to see what they pay and why something failed.
 - Use `--panel` and `--ink` for color. They're picked from the art, and `--ink` is always readable on `--panel`.
 - No `style="..."` attributes, no scripts, and no fonts or images from other sites. The page's security policy blocks them. Put styles in `look.blood`, fonts in `fonts/` and images in `art/`.
@@ -49,4 +50,4 @@ blood test
 blood run -- serve     # then look at http://localhost:4173
 ```
 
-Look at it on a wide window and at phone width. Click a piece, press the arrow keys and Escape, connect the demo wallet, and mint one and then three. What you minted should replace the sheet. Restart `serve` to see a change.
+Look at it on a wide window and at phone width. Click a piece, press the arrow keys and Escape, connect the demo wallet, and mint one and then three. What you minted should open by itself, and "Just minted" should show it first. Restart `serve` to see a change.

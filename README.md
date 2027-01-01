@@ -14,7 +14,7 @@
 </div>
 
 > [!WARNING]
-> **BloodMint is early (`0.4.1`) and will change, with no backward compatibility before `1.0`.**
+> **BloodMint is early (`0.5.0`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. Neither the page nor the sample contract is audited. Try your whole mint on a testnet first.
 
 Fork it, edit one file, and get a static mint page you can host anywhere. The page, its style and its settings are all Blood: no HTML, CSS or JavaScript files, and no npm.
@@ -29,6 +29,7 @@ Fork it, edit one file, and get a static mint page you can host anywhere. The pa
 - **The reveal.** After a mint, the pieces you got take over the sheet, with their traits. If the art is still hidden, they appear by themselves once you reveal it.
 - **Any browser wallet.** It finds installed wallets through EIP-6963, and switches or adds the network when needed.
 - **Wallets on a phone.** Add a free WalletConnect project ID and people can scan a code, or jump to their wallet app.
+- **A live wall.** "Just minted" shows the newest nine pieces and who holds them, and new ones land as they're minted.
 - **Your pieces.** Anyone who connects can see every piece they own, not just the ones they minted a moment ago.
 - **No surprises on price.** The network fee shows before the wallet opens, and ENS names show in place of addresses.
 - **A locked-down page.** Its security policy lets it contact your RPC, your IPFS gateways, and WalletConnect if you turn it on. Nothing else.
@@ -173,7 +174,7 @@ chain: blood3.Chain { id: 8453, name: "Base", rpc: "https://your-rpc.example", e
 
 Use your own RPC for a real mint, because the public ones are rate limited. Its address is visible to visitors, so restrict the key to your domain. The sample contract needs a chain with Ethereum's Cancun upgrade.
 
-The deploy prints a `first_block`. Put that in `drop.blood` too, and people can open "Your pieces" to see everything they own.
+The deploy prints a `first_block`. Put that in `drop.blood` too, and people can open "Yours" to see everything they own.
 
 **Phone wallets.** Get a free project ID at [dashboard.walletconnect.com](https://dashboard.walletconnect.com), allow only your own domain there, and put the ID in `walletconnect`. Without it, phone users open your page in their wallet app's own browser.
 
@@ -265,7 +266,7 @@ Then run `blood check`. If a name differs from the sample contract, it points at
 | `demo.blood` | The pretend chain and wallet, also used by the tests |
 | `nft/nft.blood` | The contract as typed Blood functions, made from its ABI |
 | `main.blood`, `settings.blood`, `color.blood` | The commands, the checks, and the colors picked from the art |
-| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.3.2`, the library that talks to wallets and the chain |
+| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.3.3`, the library that talks to wallets and the chain |
 
 Browsers only let JavaScript talk to wallets, so the finished site has one script of about 150 lines. It comes from Blood3, carries messages and makes no decisions.
 
@@ -288,6 +289,13 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 No code is copied from other Blood projects.
 
 ## Changelog
+
+**0.5.0**
+
+- "Just minted": a live wall of the newest pieces.
+- Above the art, you switch between the art, the newest mints, and your own. What you mint opens by itself.
+- The panel no longer moves while you mint or when the art arrives. Traits sit under the piece.
+- The name, notes and numbers fit shorter screens.
 
 **0.4.1**
 

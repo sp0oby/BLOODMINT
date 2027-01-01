@@ -42,7 +42,9 @@ test "text stays readable on any color" (seed: u64) {
 test "a whole mint, with no browser" {
     // This follows the demo, so it only runs while drop.blood says "demo".
     if !drop().is_demo() { return }
-    let s = blood3.stage(Mint.new(), drop().chain)
+    let page = Mint.new()
+    page.demo.quiet = true
+    let s = blood3.stage(move page, drop().chain)
     assert s.html().contains("data-status=\"Loading\"")
     s.wait()
     assert s.html().contains("Connect wallet") && s.html().contains("137 of 333")
@@ -57,16 +59,20 @@ test "a whole mint, with no browser" {
     for _ in 0..3u64 { s.wait() }
     assert s.html().contains("<li>#138</li><li>#139</li><li>#140</li><li>#141</li>")
     for _ in 0..3u64 { s.wait() }
-    assert s.html().contains("class='sheet fresh across-2'") && !s.html().contains("Fetching")
+    assert s.html().contains("class='sheet own across-2'") && !s.html().contains("Fetching")
     s.press("press")
     s.wait()
+    s.press("wall", "art")
     assert s.html().contains("class='sheet'")
     assert s.html().contains("141 of 333")
     s.wait()
-    assert s.html().contains("Your 4 pieces") && s.html().contains("Plus about 0.0003 ETH")
-    s.press("mine")
+    assert s.html().contains("Yours <b>4</b>") && s.html().contains("Plus about 0.0003 ETH")
+    s.press("wall", "mine")
     s.wait()
-    assert s.html().contains("fresh own across-2") && s.html().contains("#141")
+    assert s.html().contains("sheet own across-2") && s.html().contains("#141")
+    s.press("wall", "live")
+    for _ in 0..3u64 { s.wait() }
+    assert s.html().contains("class='sheet live'") && s.html().contains("<b>#141</b> You") && s.html().contains("<b>#137</b> 0x")
     for _ in 0..3u64 { s.press("more") }
     assert s.html().contains("Mint 1")
 }

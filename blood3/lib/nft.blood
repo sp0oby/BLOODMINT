@@ -83,6 +83,14 @@ pub fn Link.piece(mut l: Link, uri: str, gateway: str) -> Option<Piece> { l.piec
 pub fn Link.piece_from(mut l: Link, uri: str, gateways: Vec<str>) -> Option<Piece> {
     if uri.trim().is_empty() { return .None }
     if inline_json(uri) is .Some(json) { return read_piece(json, if gateways.is_empty() { "" } else { gateways[0].clone() }) }
+    // Once one has delivered, leave the others alone.
+    for g in gateways {
+        let address = web_address(uri, g)
+        for i in 0..l.slots.len() {
+            if l.slots[i].via != "file" || l.slots[i].method != address { continue }
+            if l.slots[i].answer is .Some(json) { if read_piece(json, g) is .Some(p) { l.slots[i].round = l.round; return .Some(p.clone()) } }
+        }
+    }
     let last = ""
     for g in gateways {
         let address = web_address(uri, g)

@@ -18,6 +18,8 @@ const GAP: str = "0"
 const SHEET_SIDE: str = "right"
 /// Pieces per row. Zero picks the squarest sheet.
 const COLUMNS: u64 = 0
+/// The height of the row above the sheet.
+const TABS: str = "52px"
 
 struct Font { family: str, file: str }
 
@@ -67,7 +69,7 @@ main { display: flex; min-height: 100dvh; }
 /* The words. */
 .panel { flex: 1; min-width: 360px; container-type: inline-size; }
 .words { display: flex; flex-direction: column; gap: $EDGE; min-height: 100dvh; padding: $EDGE; font-size: clamp(1em, 2.5cqi, 1.3em); }
-h1 { margin: -.06em 0 .16em -.02em; font: 400 ${name_size(name)}cqi/.95 $NAME_FONT; text-wrap: balance; overflow-wrap: anywhere; }
+h1 { margin: -.06em 0 .16em -.02em; font: 400 min(${name_size(name)}cqi, 17dvh)/.95 $NAME_FONT; text-wrap: balance; overflow-wrap: anywhere; }
 header p { max-width: 30em; }
 header p + p { margin-top: .6em; }
 
@@ -80,9 +82,20 @@ header p + p { margin-top: .6em; }
 .notes p { padding: 0 2em 16px 0; max-width: 34em; }
 
 /* The mint stays in view while the lines above it scroll. */
-@media (min-width: 861px) and (min-aspect-ratio: 1/1) and (min-height: 620px) {
+@media (min-width: 861px) and (min-aspect-ratio: 1/1) and (min-height: 740px) {
   .words { padding-bottom: 0; }
   .words > section { position: sticky; bottom: 0; padding: 12px 0 $EDGE; background: var(--panel, #fff); transition: background .25s; }
+}
+
+/* Shorter screens: everything a little closer, so nothing is cut off. */
+@media (min-width: 861px) and (min-aspect-ratio: 1/1) and (max-height: 880px) {
+  .words { gap: 16px; }
+  .words h1 { font-size: min(${name_size(name)}cqi, 13dvh); }
+  header p + p { margin-top: .2em; }
+  .words .notes button { min-height: 40px; }
+  .words .facts dl > div { min-height: 1.65em; }
+  .words .mint { margin-top: 14px; }
+  .words > section { padding-bottom: 14px; }
 }
 
 /* The job ticket: a strip of the art's own colors that inks up as the edition sells, then the numbers. */
@@ -99,8 +112,10 @@ main:is([data-status="Checking"], [data-status="Signing"], [data-status="Sent"])
 
 /* The button and what sits around it. */
 .mint { margin-top: $EDGE; }
-.fee, .mint > div > p:only-child { margin-bottom: 12px; }
-.note:not(:empty) { margin-bottom: 12px; }
+/* One line that's always there, for the fee, a problem, or what you minted. */
+.slot { display: flex; align-items: flex-end; min-height: 1.35em; margin-bottom: 12px; }
+.got { display: flex; gap: .5em; }
+.note:empty { display: none; }
 .buy { display: flex; gap: 8px; }
 .order { display: flex; align-items: center; border: 2px solid; border-radius: $CORNERS; }
 .order button { width: clamp(36px, 10cqi, 48px); height: 100%; font-size: 1.3em; }
@@ -114,13 +129,21 @@ main:is([data-status="Checking"], [data-status="Signing"], [data-status="Sent"])
 .wallets button:hover { font-weight: 700; }
 .wallets img { width: 28px; height: 28px; object-fit: contain; }
 .wallets span { width: 28px; height: 28px; border: 2px solid; font: 700 16px/24px $TEXT_FONT; text-align: center; }
-.ids { display: flex; flex-wrap: wrap; gap: 0 .5em; margin-bottom: 12px; font-weight: 700; }
-.links { display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 12px; font-size: .85em; }
+.ids { display: flex; flex-wrap: wrap; gap: 0 .5em; font-weight: 700; }
+.links { min-height: 2.4em; display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 12px; font-size: .85em; }
 .links a, .links button { padding: 6px 0; color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
 .links a:hover, .links button:hover { text-decoration-thickness: 3px; }
 
 /* The uncut sheet. One piece opens to fill it. */
-.sheet { order: ${if SHEET_SIDE == "left" { "-1" } else { "1" }}; position: sticky; top: 0; align-self: flex-start; overflow: hidden; display: grid; gap: $GAP; grid-template-columns: repeat($cols, 1fr); width: min(100dvh * $cols / $rows, 100vw - clamp(360px, 36vw, 620px)); aspect-ratio: $cols / $rows; }
+.stage { order: ${if SHEET_SIDE == "left" { "-1" } else { "1" }}; position: sticky; top: 0; align-self: flex-start; width: min((100dvh - $TABS) * $cols / $rows, 100vw - clamp(360px, 36vw, 620px)); }
+.sheet { position: relative; overflow: hidden; display: grid; gap: $GAP; grid-template-columns: repeat($cols, 1fr); aspect-ratio: $cols / $rows; }
+
+/* What to look at: the art, the newest mints, your own. */
+.tabs { display: flex; height: $TABS; }
+.tabs button { padding: 0 18px; font-weight: 600; white-space: nowrap; }
+.tabs b { font-weight: 450; margin-left: .2em; }
+.tabs [aria-pressed="true"] { background: var(--ink, #000); color: var(--panel, #fff); }
+.tabs button:not([aria-pressed="true"]):hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 5px; }
 .piece { aspect-ratio: 1; min-width: 0; background: var(--paper, none); cursor: zoom-in; }
 .piece img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .piece:focus-visible { outline: 4px solid #fff; outline-offset: -8px; box-shadow: inset 0 0 0 4px #000; }
@@ -140,30 +163,39 @@ main:is([data-status="Checking"], [data-status="Signing"], [data-status="Sent"])
 .apps li a { display: flex; align-items: center; min-height: 44px; }
 @media (pointer: coarse) { .scanner, .on-computer { display: none; } .scanner + .sheet { display: grid; } .on-phone { display: block; } }
 
-/* What you just minted, in place of the sheet. */
-.fresh { align-content: center; grid-template-columns: 1fr; background: #fff; }
+/* Minted pieces, in place of the sheet. Every cell keeps its size, so nothing moves while the art loads. */
+.live, .own, .solo { background: #fff; color: #000; }
+.live { grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); }
+.solo { grid-template-columns: 1fr; grid-template-rows: 1fr; }
+.own { align-content: start; overflow: auto; }
+.own p { grid-column: 1 / -1; padding: 12px; }
 .across-2 { grid-template-columns: repeat(2, 1fr); }
 .across-3 { grid-template-columns: repeat(3, 1fr); }
-.across-4, .across-5 { grid-template-columns: repeat(4, 1fr); }
-.fresh figure { min-width: 0; min-height: 0; animation: land .35s ease-out backwards; }
-.own { align-content: start; overflow: auto; }
-.own figure { animation: none; }
+.across-4 { grid-template-columns: repeat(4, 1fr); }
+.sheet figure { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.sheet figure > div { flex: 1; min-height: 0; display: grid; place-items: center; container-type: size; }
+.own figure > div { flex: none; aspect-ratio: 1; }
+.sheet figure img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.sheet figcaption { flex: none; display: flex; flex-wrap: wrap; gap: 0 .8em; padding: 5px 10px; font-size: 16px; white-space: nowrap; overflow: hidden; }
+.live figcaption { justify-content: space-between; flex-wrap: nowrap; }
+.solo figcaption { min-height: 64px; align-content: center; gap: 2px 1.2em; padding: 8px 16px; font-size: 17px; white-space: normal; }
 /* A piece whose art isn't out yet: a blank print with its number. */
-.blank { display: grid; place-items: center; aspect-ratio: 1; container-type: inline-size; background: var(--panel, #fff); color: var(--ink, #000); box-shadow: inset 0 0 0 1px; }
-.blank span { font: 400 40cqi/1 $NAME_FONT; }
-.own figcaption { padding: 6px 10px; color: #000; }
-.fresh img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; }
-.ids ~ * { margin-bottom: 14px; }
-.mint dl div { display: grid; grid-template-columns: 8em 1fr; }
-@keyframes land { from { transform: translateY(-100%); } }
-@media (prefers-reduced-motion: reduce) { .piece.open, .fresh figure, .bare { animation: none !important; } body, .notes svg, .words > section { transition: none; } }
+.blank > div { background: var(--panel, #fff); color: var(--ink, #000); box-shadow: inset 0 0 0 1px; }
+.blank > div span { font: 400 min(40cqw, 60cqh)/1 $NAME_FONT; }
+.lands-a { animation: lands-a .45s cubic-bezier(.2, .8, .3, 1) backwards; }
+.lands-b { animation: lands-b .45s cubic-bezier(.2, .8, .3, 1) backwards; }
+@keyframes lands-a { from { transform: translateY(-102%); } }
+@keyframes lands-b { from { transform: translateY(-102%); } }
+@media (prefers-reduced-motion: reduce) { .piece.open, .lands-a, .lands-b, .bare { animation: none !important; } body, .notes svg, .words > section { transition: none; } }
 
 @media (max-width: 860px), (max-aspect-ratio: 1/1) {
   main { flex-direction: column; }
   .panel { min-width: 0; }
   .words { min-height: 0; padding: 20px; }
   .notes { order: 1; }
-  .sheet { order: -1; position: relative; width: 100%; }
+  .stage { order: -1; position: relative; width: 100%; }
+  h1 { font-size: ${name_size(name)}cqi; }
+  .live figcaption { font-size: 13px; gap: .4em; padding: 4px 6px; }
   .press { min-height: 60px; }
 }
 
