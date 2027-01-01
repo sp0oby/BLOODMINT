@@ -12,11 +12,13 @@ pub struct Mint {
     choosing: bool,
     /// Their own pieces are on the sheet.
     mine: bool,
+    /// The wallet app the code on screen is for, or empty for any.
+    app: str,
     list: Option<blood3.Allowlist>,
     demo: Demo,
 }
 
-pub fn Mint.new() -> Mint { Mint { piece: 0, open: false, quantity: 1, choosing: false, mine: false, list: .None, demo: Demo.new() } }
+pub fn Mint.new() -> Mint { Mint { piece: 0, open: false, quantity: 1, choosing: false, mine: false, app: "", list: .None, demo: Demo.new() } }
 
 /// What the contract says about the sale. If your contract names things differently, run
 /// `blood run binder.main` on its ABI and change the calls here.
@@ -212,7 +214,7 @@ impl blood3.Page for Mint {
 
         if link.pairing() is .Some(phone) {
             let apps = html.each(phone.apps(), { a => html"<li>${a.anchor()}</li>" })
-            wallets = html"<div class='scan'><p>Scan this with your wallet app</p>${phone.picture()}</div><div class='apps'><p>Open your wallet app</p><ul>$apps</ul></div>"
+            wallets = html"<div class='apps on-phone'><p>Open your wallet app</p><ul>$apps</ul></div><p class='on-computer'>Waiting for your phone</p>"
         }
         // A wallet on a phone doesn't pop up by itself.
         if s == .Signing { if link.phone_app() is .Some(app) { wallets = html"<p class='apps'>Waiting for ${app.anchor()}</p>" } }
@@ -278,19 +280,28 @@ impl blood3.Page for Mint {
             while across * across < fresh.len() { across += 1 }
             let pictures = html.each(fresh, { piece => html"<figure>${piece.picture()}</figure>" })
             art = html"<div class='sheet fresh across-$across'>$pictures</div>"
+        } else if link.pairing() is .Some(phone) {
+            // The code gets the big side of the page. Someone already on a phone sees the sheet and the links.
+            art = html"${scanner(phone, p.app)}$art"
         } else if p.mine && !own.is_empty() {
             let pictures = html.Html.empty()
             let across: u64 = 1
             while across * across < own.len() && across < 4 { across += 1 }
             let shown: u64 = 0
+            let waiting = ""
             for id in own {
                 // The newest ones. More than this is a lot to load at once.
                 if shown == 48 { break }
                 shown += 1
-                let picture = html"<span></span>"
-                if link.get(d.nft().token_uri(id)) is .Some(uri) { if link.piece(uri, d.gateway) is .Some(piece) { picture = piece.picture() } }
-                pictures = html"$pictures<figure>$picture<figcaption>#${"$id"}</figcaption></figure>"
+                let figure = html"<figure class='blank'><span>#${"$id"}</span></figure>"
+                if link.get(d.nft().token_uri(id)) is .Some(uri) {
+                    if uri.is_empty() { waiting = "The art is still under wraps. It shows once it's revealed." }
+                    else if link.piece(uri, d.gateway) is .Some(piece) { figure = html"<figure>${piece.picture()}<figcaption>#${"$id"}</figcaption></figure>" }
+                    else { waiting = "Fetching the art. A new upload can take a minute." }
+                }
+                pictures = html"$pictures$figure"
             }
+            if !waiting.is_empty() { result = html"<p>$waiting</p>" }
             art = html"<div class='sheet fresh own across-$across'>$pictures</div>"
         }
 
@@ -338,6 +349,7 @@ $fee
             "back" => { if p.open { p.piece = (p.piece + pieces - 1) % pieces }; p.open = true },
             "sheet" => { p.open = false; p.mine = false },
             "mine" => p.mine = !p.mine,
+            "app" => p.app = event.value.clone(),
             "disconnect" => { p.mine = false; link.disconnect() },
             "choose" => { p.choosing = false; link.connect(event.value) },
             "press" | "more" | "less" => {
@@ -353,7 +365,7 @@ $fee
                         if all.len() == 1 { link.connect(all[0].id) } else { p.choosing = true }
                     },
                     .Choosing => p.choosing = false,
-                    .Pairing => link.cancel(),
+                    .Pairing => { p.app = ""; link.cancel() },
                     .WrongChain => link.switch_chain(),
                     .Done => { p.quantity = 1; link.clear() },
                     .Ready => if found is .Some(f) {
@@ -372,6 +384,24 @@ $fee
         if !drop().is_demo() { return .None }
         p.demo.answer(call, p.quantity, link)
     }
+}
+
+/// The code for a phone, in place of the sheet.
+fn scanner(phone: blood3.Pairing, app: str) -> html.Html {
+    let code = phone.picture()
+    let how = html"<p>Scan this with the scanner inside your wallet app.</p>"
+    let others = html.Html.empty()
+    for a in phone.apps() {
+        // The last one is the plain code again.
+        if a.link == phone.uri { continue }
+        if a.name == app {
+            code = a.picture()
+            how = html"<p>Point your phone's camera at this to open ${a.name}.</p>"
+        } else { others = html"$others<button type='button' data-on='app' data-value='${a.name}'>${a.name}</button> " }
+    }
+    if !app.is_empty() { others = html"$others<button type='button' data-on='app' data-value=''>Any other wallet</button>" }
+    let lead = if app.is_empty() { "Using your camera? Pick your app:" } else { "Or:" }
+    html"<div class='sheet scanner'><div>$code$how<p>$lead $others</p></div></div>"
 }
 
 /// The transaction that mints `quantity`.

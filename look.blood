@@ -78,6 +78,7 @@ header p + p { margin-top: .6em; }
 
 /* The button and what sits around it. */
 .mint { margin-top: $EDGE; }
+.fee, .mint > div > p:only-child { margin-bottom: 12px; }
 .note:not(:empty) { margin-bottom: 12px; }
 .buy { display: flex; gap: 8px; }
 .order { display: flex; align-items: center; border: 2px solid; border-radius: $CORNERS; }
@@ -105,12 +106,18 @@ header p + p { margin-top: .6em; }
 .piece.open { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; aspect-ratio: auto; cursor: zoom-out; animation: open .22s ease-out; }
 @keyframes open { from { transform: scale(calc(1 / $cols), calc(1 / $rows)); } }
 /* Connecting a phone. A scanner needs the code dark on white. */
-.qr { display: block; width: min(100%, 264px); background: #fff; color: #000; margin-bottom: 12px; }
+.scanner { grid-template-columns: 1fr; place-items: center; background: #fff; color: #000; }
+.scanner > div { width: min(70%, 62dvh); }
+.scanner p { padding: 0 8%; margin-top: 10px; }
+.scanner button { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; margin-right: .5em; min-height: 32px; }
+.scanner button:hover { text-decoration-thickness: 3px; }
+.qr { display: block; width: 100%; }
+.scanner + .sheet, .on-phone { display: none; }
+.on-computer { margin-bottom: 12px; }
 .apps a { color: inherit; }
 .apps li { border-bottom: 1px solid; }
 .apps li a { display: flex; align-items: center; min-height: 44px; }
-.scan + .apps { display: none; }
-@media (pointer: coarse) { .scan { display: none; } .scan + .apps { display: block; } }
+@media (pointer: coarse) { .scanner, .on-computer { display: none; } .scanner + .sheet { display: grid; } .on-phone { display: block; } }
 
 /* What you just minted, in place of the sheet. */
 .fresh { align-content: center; grid-template-columns: 1fr; background: #fff; }
@@ -120,7 +127,9 @@ header p + p { margin-top: .6em; }
 .fresh figure { min-width: 0; min-height: 0; animation: land .35s ease-out backwards; }
 .own { align-content: start; overflow: auto; }
 .own figure { animation: none; }
-.own span { display: block; aspect-ratio: 1; }
+/* A piece whose art isn't out yet: a blank print with its number. */
+.blank { display: grid; place-items: center; aspect-ratio: 1; container-type: inline-size; background: var(--panel, #fff); color: var(--ink, #000); box-shadow: inset 0 0 0 1px; }
+.blank span { font: 400 40cqi/1 $NAME_FONT; }
 .own figcaption { padding: 6px 10px; color: #000; }
 .fresh img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; }
 .ids ~ * { margin-bottom: 14px; }

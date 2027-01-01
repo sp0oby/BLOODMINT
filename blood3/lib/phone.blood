@@ -48,6 +48,13 @@ pub fn Pairing.apps(p: Pairing) -> Vec<App> {
     ]
 }
 
+/// The app's link as a code. A phone's camera opens this app, where it would open any app that handles
+/// WalletConnect from the plain code.
+pub fn App.picture(a: App) -> html.Html {
+    if !is_app_link(a.link) { return html.Html.empty() }
+    if qr(a.link) is .Some(q) { q.picture("Code that opens ${a.name}") } else { html.Html.empty() }
+}
+
 /// A link that opens an app. `html` refuses addresses it doesn't know, like `wc:`, so this lets them through
 /// after checking they can only open an app.
 pub fn App.anchor(a: App) -> html.Html {
