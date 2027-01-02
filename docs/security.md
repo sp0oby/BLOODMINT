@@ -1,8 +1,8 @@
 # Security
 
-**No professional has audited BloodMint or its contract.** Before `0.8.0`, automated auditors that hadn't written the code went through the contract, the pages and [Blood3](https://github.com/sp0oby/BLOOD3/blob/main/docs/security.md), tried to break them, and proved what they found with tests. That finds real mistakes, but it isn't what a security firm does.
+BloodMint and its contract haven't had a professional audit. Before `0.8.0` they had an automated review, along with [Blood3](https://github.com/sp0oby/BLOOD3/blob/main/docs/security.md). The findings are below.
 
-Found a problem that could cost someone money? Open an issue that says so, without the details, and ask for a private way to send them.
+To report something serious, open an issue without the details and ask for a private way to send them.
 
 ## The sample contract
 

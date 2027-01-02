@@ -15,7 +15,7 @@
 
 > [!WARNING]
 > **BloodMint is early (`0.8.0`) and will change, with no backward compatibility before `1.0`.**
-> It targets Blood `0.0.30`, which is pre-alpha. No professional has audited the pages or the sample contract: see [Security](docs/security.md). Try your whole mint on a testnet first.
+> It targets Blood `0.0.30`, which is pre-alpha. It hasn't had a professional audit: see [Security](docs/security.md). Try your whole mint on a testnet first.
 
 Fork it, edit one file, and get a static mint page you can host anywhere. The page, its style and its settings are all Blood: no HTML, CSS or JavaScript files, and no npm.
 
@@ -29,26 +29,18 @@ Fork it, edit one file, and get a static mint page you can host anywhere. The pa
 
 ## What's inside
 
-- **The whole page in Blood.** What it shows, what its buttons do and how it looks. It compiles to a WebAssembly file of about 281 KB compressed.
-- **A page to run it from.** Deploy the contract, open the mint, set prices, reveal the art and withdraw, all with your wallet. No Foundry, and no keys in a terminal.
-- **A gallery.** After the reveal, people can filter the collection by trait and sort it by rarity.
-- **Your own contract, if you have one.** One command connects the page to it. HashLips, other ERC721A contracts and OpenSea drops are ready made.
-- **Allowlist and public phases.** The page follows the contract, so it opens by itself when you change the phase.
-- **A rehearsal before every mint.** The page runs the mint against the chain first. If it would fail, the wallet never opens and the page says why.
-- **The reveal.** After a mint, the pieces you got take over the sheet, with their traits. If the art is still hidden, they appear by themselves once you reveal it.
-- **Backup RPCs.** If the one you use goes down in the middle of a mint, the page moves to the next and carries on.
-- **Video, sound and 3D.** Videos play and sound gets a player. A 3D model or a page shows its picture, with a link to open it.
-- **Any browser wallet.** It finds installed wallets through EIP-6963, and switches or adds the network when needed.
-- **Wallets on a phone.** Add a free WalletConnect project ID and people can scan a code, or jump to their wallet app.
-- **A live wall.** "Just minted" shows the newest nine pieces and who holds them, and new ones land as they're minted.
-- **Your pieces.** Anyone who connects can see every piece they own, not just the ones they minted a moment ago.
-- **No surprises on price.** The network fee shows before the wallet opens, and ENS names show in place of addresses.
-- **A locked-down page.** Its security policy lets it contact your RPC, your IPFS gateways, and WalletConnect if you turn it on. Nothing else.
-- **No keys.** The wallet does all the signing.
-- **The art is the design.** Your pieces sit edge to edge like an uncut sheet of prints. Move over one and the panel takes its strongest color. Click it and it fills the sheet. The progress bar is a printer's strip made from the same colors, so when you swap the images, the whole page changes.
-- **Room for your story.** A few lines people can open, for what they get, who you are, or the license.
-- **Ready for marketplaces.** The sample contract gives them your collection's details and royalty, and tells them to look again when you reveal the art.
-- **Any EVM chain.** Ethereum is the default. Another chain is one line.
+- **The whole page in Blood,** about 281 KB compressed.
+- **An owner page** to deploy, open the mint, set prices, reveal and withdraw with your wallet.
+- **A gallery** with trait filters and rarity.
+- **A sample contract** with an allowlist, a public phase, royalties and a reveal. Or bring your own: HashLips, ERC721A and OpenSea drops are ready made.
+- **Browser wallets and phones,** through EIP-6963 and WalletConnect.
+- **Every mint is simulated first.** If it would fail, the wallet never opens and the page says why.
+- **The reveal.** What you mint takes over the page, with its traits.
+- **A live wall** of the newest pieces, and a view of everything you own.
+- **Video, sound and 3D.**
+- **Backup RPCs and IPFS gateways,** so a mint survives one going down.
+- **Colors from your art.** Swap the images and the whole page changes.
+- **Any EVM chain.** Ethereum is the default.
 
 ## The kit
 
@@ -310,7 +302,7 @@ blood run connect.main -- 0xYOUR_CONTRACT
 
 It gets your contract's verified functions, works out which one mints and what it costs, asks the contract to check, and writes `contract.blood`. It knows HashLips and OpenSea drops by itself. Anything it can't work out it lists, and the page won't mint until you've filled that in. It never guesses a price.
 
-Parts your contract doesn't have, such as an allowlist or a limit, disappear from both pages. [Connecting your own contract](docs/contracts.md) has the ready-made connections, what to tell an agent, and the limits.
+Parts your contract doesn't have, such as an allowlist, disappear from both pages. [Guide](docs/contracts.md).
 
 Read `contract.blood` before you go live, and mint once on a testnet.
 
@@ -361,8 +353,7 @@ No code is copied from other Blood projects.
 **0.8.0**
 
 - Use the page with a contract you already have: `blood run connect.main -- 0xYOUR_CONTRACT`. HashLips, ERC721A style contracts and OpenSea drops are ready made.
-- The contract and the pages went through a security review. What it found is fixed, and listed in [Security](docs/security.md).
-- **The contract:** ownership can't be given up with money inside, a withdrawal needs a real address, zero supply or limit is refused, and the royalty stops at 10%. Collections you've already deployed keep working, and can't be changed: read [Security](docs/security.md) for what to avoid with them.
+- **The contract:** ownership can't be given up with money inside, a withdrawal needs a real address, zero supply or limit is refused, and the royalty stops at 10%. Already deployed the old one? Never call `renounceOwnership`. More in [Security](docs/security.md).
 - "Lock the art" says what it really locks, and is only offered for `ipfs://` and `ar://`.
 - Blood3 0.6.0: quicker loading, named networks, and pages that follow a mint someone sped up or cancelled.
 - The deploy command from a terminal no longer asks for more gas than Ethereum allows.
