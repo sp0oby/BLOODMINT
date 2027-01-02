@@ -9,7 +9,7 @@
 
 **An NFT mint page you fork and make yours, written in [Blood](https://github.com/anomalyco/blood).**
 
-[Quick start](#quick-start) · [Make it yours](#make-it-yours) · [Go live](#go-live) · [How it works](#how-it-works) · [Limits](#limits) · [Credits](#credits)
+[**Live demo**](https://sp0oby.github.io/BLOODMINT/) · [Quick start](#quick-start) · [Make it yours](#make-it-yours) · [Go live](#go-live) · [How it works](#how-it-works) · [Limits](#limits) · [Credits](#credits)
 
 </div>
 
