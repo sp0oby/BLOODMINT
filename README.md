@@ -19,6 +19,8 @@
 
 Fork it, edit one file, and get a static mint page you can host anywhere. The page, its style and its settings are all Blood: no HTML, CSS or JavaScript files, and no npm.
 
+**No fee on your mint.** You keep the whole price. OpenSea keeps [10%](https://support.opensea.io/en/articles/8867091-what-fees-do-i-pay-on-opensea) of every mint in its drops.
+
 ![Someone connects a wallet, mints four pieces, and sees them take over the page](docs/mint.gif)
 
 | The gallery, for visitors | The owner page, for you |
