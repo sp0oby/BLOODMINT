@@ -180,7 +180,9 @@ fn size_at(data: [u8], at: u64) -> u64 fails { BadData } {
     n
 }
 
-fn decode_one(k: Kind, data: [u8], at: u64, mut budget: u64) -> Value fails { BadData } {
+/// `budget` is how many more values there may be, and `room` how many more bytes of text. Offsets may point anywhere, so
+/// without these a small answer could say the same long text thousands of times.
+fn decode_one(k: Kind, data: [u8], at: u64, mut budget: u64, mut room: u64) -> Value fails { BadData } {
     if budget == 0 { fail BadData {} }
     budget -= 1
     match k {
@@ -210,30 +212,31 @@ fn decode_one(k: Kind, data: [u8], at: u64, mut budget: u64) -> Value fails { Ba
         },
         .Bytes | .Text => {
             let n = size_at(data, at)?
-            if data.len() - at - 32 < n { fail BadData {} }
+            if data.len() - at - 32 < n || n > room { fail BadData {} }
+            room -= n
             .Bytes { v: data[at + 32..at + 32 + n].to_vec() }
         },
-        .Tuple { of } => .Many { v: decode_all(of, data, at, mut budget)? },
+        .Tuple { of } => .Many { v: decode_all(of, data, at, mut budget, mut room)? },
         .Array { of, n } => {
             if n > MAX_ITEMS { fail BadData {} }
-            .Many { v: decode_all(repeat(of, n), data, at, mut budget)? }
+            .Many { v: decode_all(repeat(of, n), data, at, mut budget, mut room)? }
         },
         .List { of } => {
             let n = size_at(data, at)?
             if n > budget { fail BadData {} }
-            .Many { v: decode_all(repeat(of, n), data, at + 32, mut budget)? }
+            .Many { v: decode_all(repeat(of, n), data, at + 32, mut budget, mut room)? }
         },
     }
 }
 
-fn decode_all(kinds: Vec<Kind>, data: [u8], base: u64, mut budget: u64) -> Vec<Value> fails { BadData } {
+fn decode_all(kinds: Vec<Kind>, data: [u8], base: u64, mut budget: u64, mut room: u64) -> Vec<Value> fails { BadData } {
     let out: Vec<Value> = []
     let at = base
     for k in kinds {
         if k.is_dynamic() {
             let from = base + size_at(data, at)?
-            out.push(decode_one(k, data, from, mut budget)?)
-        } else { out.push(decode_one(k, data, at, mut budget)?) }
+            out.push(decode_one(k, data, from, mut budget, mut room)?)
+        } else { out.push(decode_one(k, data, at, mut budget, mut room)?) }
         at += head_size(k)
     }
     out
@@ -242,7 +245,9 @@ fn decode_all(kinds: Vec<Kind>, data: [u8], base: u64, mut budget: u64) -> Vec<V
 /// `abi.decode(data, (kinds))`. Refuses dirty padding, bad offsets and oversized lists.
 pub fn decode(kinds: Vec<Kind>, data: [u8]) -> Vec<Value> fails { BadData } {
     let budget = MAX_ITEMS
-    decode_all(kinds, data, 0, mut budget)?
+    // Some contracts do say a text twice and store it once.
+    let room = data.len() * 4
+    decode_all(kinds, data, 0, mut budget, mut room)?
 }
 
 /// The first four bytes of a signature's hash.

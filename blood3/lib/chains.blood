@@ -1,0 +1,95 @@
+namespace blood3
+
+// Well-known networks. The ids, names, coins and explorers are the ones viem 2.58.19 ships.
+// Like `ethereum`, each takes the RPC the page reads from, and groups reads through Multicall3.
+// Abstract keeps its own at another address, so reads there go one by one unless you call `with_multicall`.
+
+fn known(id: u64, name: str, rpc: str, explorer: str, symbol: str = "ETH", grouped: bool = true) -> Chain {
+    Chain { id, name: name.clone(), rpc: rpc.clone(), explorer: explorer.clone(), symbol: symbol.clone(), multicall: if grouped { Address.parse(MULTICALL3) } else { .None } }
+}
+
+pub fn base(rpc: str) -> Chain { known(8453, "Base", rpc, "https://basescan.org") }
+pub fn base_sepolia(rpc: str) -> Chain { known(84532, "Base Sepolia", rpc, "https://sepolia.basescan.org") }
+pub fn arbitrum(rpc: str) -> Chain { known(42161, "Arbitrum One", rpc, "https://arbiscan.io") }
+pub fn arbitrum_sepolia(rpc: str) -> Chain { known(421614, "Arbitrum Sepolia", rpc, "https://sepolia.arbiscan.io") }
+pub fn optimism(rpc: str) -> Chain { known(10, "OP Mainnet", rpc, "https://optimistic.etherscan.io") }
+pub fn optimism_sepolia(rpc: str) -> Chain { known(11155420, "OP Sepolia", rpc, "https://optimism-sepolia.blockscout.com") }
+pub fn polygon(rpc: str) -> Chain { known(137, "Polygon", rpc, "https://polygonscan.com", "POL") }
+pub fn polygon_amoy(rpc: str) -> Chain { known(80002, "Polygon Amoy", rpc, "https://amoy.polygonscan.com", "POL") }
+pub fn robinhood(rpc: str) -> Chain { known(4663, "Robinhood Chain", rpc, "https://robinhoodchain.blockscout.com") }
+pub fn robinhood_testnet(rpc: str) -> Chain { known(46630, "Robinhood Chain Testnet", rpc, "https://explorer.testnet.chain.robinhood.com") }
+pub fn bnb(rpc: str) -> Chain { known(56, "BNB Smart Chain", rpc, "https://bscscan.com", "BNB") }
+pub fn bnb_testnet(rpc: str) -> Chain { known(97, "BNB Smart Chain Testnet", rpc, "https://testnet.bscscan.com", "tBNB") }
+pub fn avalanche(rpc: str) -> Chain { known(43114, "Avalanche", rpc, "https://snowtrace.io", "AVAX") }
+pub fn avalanche_fuji(rpc: str) -> Chain { known(43113, "Avalanche Fuji", rpc, "https://testnet.snowtrace.io", "AVAX") }
+pub fn zora(rpc: str) -> Chain { known(7777777, "Zora", rpc, "https://explorer.zora.energy") }
+pub fn zora_sepolia(rpc: str) -> Chain { known(999999999, "Zora Sepolia", rpc, "https://sepolia.explorer.zora.energy") }
+pub fn linea(rpc: str) -> Chain { known(59144, "Linea Mainnet", rpc, "https://lineascan.build") }
+pub fn linea_sepolia(rpc: str) -> Chain { known(59141, "Linea Sepolia Testnet", rpc, "https://sepolia.lineascan.build") }
+pub fn blast(rpc: str) -> Chain { known(81457, "Blast", rpc, "https://blastscan.io") }
+pub fn blast_sepolia(rpc: str) -> Chain { known(168587773, "Blast Sepolia", rpc, "https://sepolia.blastscan.io") }
+pub fn abstract(rpc: str) -> Chain { known(2741, "Abstract", rpc, "https://abscan.org", "ETH", false) }
+pub fn abstract_testnet(rpc: str) -> Chain { known(11124, "Abstract Testnet", rpc, "https://sepolia.abscan.org", "ETH", false) }
+pub fn ape_chain(rpc: str) -> Chain { known(33139, "ApeChain", rpc, "https://apescan.io", "APE") }
+pub fn ink(rpc: str) -> Chain { known(57073, "Ink", rpc, "https://explorer.inkonchain.com") }
+pub fn ink_sepolia(rpc: str) -> Chain { known(763373, "Ink Sepolia", rpc, "https://explorer-sepolia.inkonchain.com") }
+pub fn unichain(rpc: str) -> Chain { known(130, "Unichain", rpc, "https://uniscan.xyz") }
+pub fn unichain_sepolia(rpc: str) -> Chain { known(1301, "Unichain Sepolia", rpc, "https://sepolia.uniscan.xyz") }
+pub fn gnosis(rpc: str) -> Chain { known(100, "Gnosis", rpc, "https://gnosisscan.io", "XDAI") }
+pub fn scroll(rpc: str) -> Chain { known(534352, "Scroll", rpc, "https://scrollscan.com") }
+pub fn celo(rpc: str) -> Chain { known(42220, "Celo", rpc, "https://celoscan.io", "CELO") }
+pub fn mantle(rpc: str) -> Chain { known(5000, "Mantle", rpc, "https://mantlescan.xyz", "MNT") }
+pub fn berachain(rpc: str) -> Chain { known(80094, "Berachain", rpc, "https://berascan.com", "BERA") }
+pub fn monad(rpc: str) -> Chain { known(143, "Monad", rpc, "https://monadscan.com", "MON") }
+pub fn world_chain(rpc: str) -> Chain { known(480, "World Chain", rpc, "https://worldscan.org") }
+pub fn soneium(rpc: str) -> Chain { known(1868, "Soneium Mainnet", rpc, "https://soneium.blockscout.com") }
+pub fn shape(rpc: str) -> Chain { known(360, "Shape", rpc, "https://shapescan.xyz") }
+pub fn sonic(rpc: str) -> Chain { known(146, "Sonic", rpc, "https://sonicscan.org", "S") }
+pub fn hyper_evm(rpc: str) -> Chain { known(999, "HyperEVM", rpc, "https://hyperevmscan.io", "HYPE") }
+
+/// The network with this id, if it's one of the above, Ethereum or Sepolia.
+pub fn chain_by_id(id: u64, rpc: str) -> Option<Chain> {
+    .Some(match id {
+        1 => ethereum(rpc),
+        11155111 => sepolia(rpc),
+        8453 => base(rpc),
+        84532 => base_sepolia(rpc),
+        42161 => arbitrum(rpc),
+        421614 => arbitrum_sepolia(rpc),
+        10 => optimism(rpc),
+        11155420 => optimism_sepolia(rpc),
+        137 => polygon(rpc),
+        80002 => polygon_amoy(rpc),
+        4663 => robinhood(rpc),
+        46630 => robinhood_testnet(rpc),
+        56 => bnb(rpc),
+        97 => bnb_testnet(rpc),
+        43114 => avalanche(rpc),
+        43113 => avalanche_fuji(rpc),
+        7777777 => zora(rpc),
+        999999999 => zora_sepolia(rpc),
+        59144 => linea(rpc),
+        59141 => linea_sepolia(rpc),
+        81457 => blast(rpc),
+        168587773 => blast_sepolia(rpc),
+        2741 => abstract(rpc),
+        11124 => abstract_testnet(rpc),
+        33139 => ape_chain(rpc),
+        57073 => ink(rpc),
+        763373 => ink_sepolia(rpc),
+        130 => unichain(rpc),
+        1301 => unichain_sepolia(rpc),
+        100 => gnosis(rpc),
+        534352 => scroll(rpc),
+        42220 => celo(rpc),
+        5000 => mantle(rpc),
+        80094 => berachain(rpc),
+        143 => monad(rpc),
+        480 => world_chain(rpc),
+        1868 => soneium(rpc),
+        360 => shape(rpc),
+        146 => sonic(rpc),
+        999 => hyper_evm(rpc),
+        _ => return .None,
+    })
+}

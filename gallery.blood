@@ -148,7 +148,7 @@ fn Book.picture(b: Book, i: u64, lazy: bool) -> html.Html {
     html"<img src='$at' alt='${b.title(i)}' loading='${if lazy { "lazy" } else { "eager" }}' decoding='async'>"
 }
 
-fn gallery(mut b: Browse, mut link: blood3.Link, minted: uint.U256) -> html.Html {
+fn gallery(mut b: Browse, mut link: blood3.Link, sale: Option<Sale>) -> html.Html {
     b.load(mut link)
     if b.broken { return html"<div class='sheet own'><p>gallery.json isn't a gallery. Make it again with BloodLips.</p></div>" }
     let fits = b.fits()
@@ -162,7 +162,7 @@ fn gallery(mut b: Browse, mut link: blood3.Link, minted: uint.U256) -> html.Html
             rows = html"$rows<div><dt>${t.name}</dt><dd>${t.values[e.has[k]]}<span>${share(t.counts[e.has[k]], size)}</span></dd></div>"
         }
         let id = uint.U256.from_u64(e.id)
-        let who = if id > minted { "Not minted yet" } else { holder(mut link, id) }
+        let who = if !is_out(sale, id) { "Not minted yet" } else { holder(mut link, id) }
         return html"<div class='sheet closer'><figure>${book.picture(i, false)}</figure><div class='facts'><h2>${book.title(i)}</h2><dl><div><dt>Rarity</dt><dd>${blood3.grouped(uint.U256.from_u64(e.rank))} of ${blood3.grouped(uint.U256.from_u64(size))}</dd></div>$rows<div><dt>Owner</dt><dd>$who</dd></div></dl><button type='button' data-on='sheet'>Back to the gallery</button></div></div>"
     }
     let filters = html.Html.empty()
@@ -184,6 +184,13 @@ fn gallery(mut b: Browse, mut link: blood3.Link, minted: uint.U256) -> html.Html
     let reset = if picked { html"<button type='button' data-on='clear'>Clear filters</button>" } else { html.Html.empty() }
     let word = if fits.len() == 1 { "piece" } else { "pieces" }
     html"<div class='sheet shelf'><div class='filters'>$filters<label><span>Order</span>${dropdown("order", if b.order == .Rarity { "rarity" } else { "number" }, [("number", "Number"), ("rarity", "Rarest first")])}</label></div><p>${blood3.grouped(uint.U256.from_u64(fits.len()))} $word $reset</p><div class='shelves'>$out</div>$more</div>"
+}
+
+/// Whether a piece has been minted. If the contract doesn't say, its owner will.
+fn is_out(sale: Option<Sale>, id: uint.U256) -> bool {
+    let .Some(s) = sale else { return false }
+    if s.newest is .Some(last) { return id <= last }
+    if s.minted is .Some(m) { !m.is_zero() } else { true }
 }
 
 /// A list to choose one thing from. `html` takes no ready-made pieces inside a `select`, so this writes each

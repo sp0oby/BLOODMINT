@@ -17,7 +17,7 @@ pub struct Demo {
 pub fn Demo.new() -> Demo { Demo { supply: 137, minted: 0, sent: 0, block: 1000, own: [], quiet: false } }
 
 fn Demo.answer(mut d: Demo, call: blood3.Call, quantity: u64, link: blood3.Link) -> Option<str> {
-    let nft = drop().nft()
+    let at = drop().at()
     let visitor = blood3.Address.parse(VISITOR) ?? blood3.ZERO_ADDRESS
     if call.method.starts_with("demo/") {
         // Metadata for the pretend tokens, with the art from the sheet.
@@ -38,7 +38,7 @@ fn Demo.answer(mut d: Demo, call: blood3.Call, quantity: u64, link: blood3.Link)
             if !(link.tx() is .Sent { .. }) { return .None }
             let logs: Vec<blood3.Log> = []
             for i in 0..quantity {
-                logs.push(minted_log(nft.at, visitor, d.supply + i + 1))
+                logs.push(minted_log(at, visitor, d.supply + i + 1))
                 d.own.push(d.supply + i + 1)
             }
             d.supply += quantity
@@ -55,7 +55,7 @@ fn Demo.answer(mut d: Demo, call: blood3.Call, quantity: u64, link: blood3.Link)
         "eth_estimateGas" => return .Some(blood3.answer_block(150_000)),
         "eth_getLogs" => {
             let logs: Vec<blood3.Log> = []
-            if call.searches(nft.transfer_search(.None, .Some(visitor), .None)) { for id in d.own { logs.push(minted_log(nft.at, visitor, id)) } }
+            if call.searches(ask_moves(.None, .Some(visitor))) { for id in d.own { logs.push(minted_log(at, visitor, id)) } }
             return .Some(blood3.answer_events(logs, d.block))
         },
         "eth_call" => {},
@@ -65,22 +65,14 @@ fn Demo.answer(mut d: Demo, call: blood3.Call, quantity: u64, link: blood3.Link)
         _ => return .Some("null"),
     }
     for id in 120..d.supply + 1 {
-        if call.asks(nft.owner_of(uint.U256.from_u64(id))) {
+        if call.asks(known.Ours {}.owner_of(at, uint.U256.from_u64(id))) {
             for o in d.own { if o == id { return .Some(answer_owner(visitor)) } }
             let others = ["0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC", "0x90F79bf6EB2c4f870365E785982E1f101E93b906", "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65"]
             return .Some(answer_owner(blood3.Address.parse(others[id * 7 % 5 % 3]) ?? visitor))
         }
-        if call.asks(nft.token_uri(uint.U256.from_u64(id))) { return .Some(blood3.answer_text("demo/$id")) }
+        if call.asks(known.Ours {}.token_uri(at, uint.U256.from_u64(id))) { return .Some(blood3.answer_text("demo/$id")) }
     }
-    let n: u64 = if call.asks(nft.phase()) { 2 }
-        else if call.asks(nft.price()) { 10_000_000_000_000_000 }
-        else if call.asks(nft.allowlist_price()) { 5_000_000_000_000_000 }
-        else if call.asks(nft.max_supply()) { 333 }
-        else if call.asks(nft.total_supply()) { d.supply }
-        else if call.asks(nft.max_per_wallet()) { 5 }
-        else if call.asks(nft.minted(visitor)) { d.minted }
-        else { 0 }
-    .Some(blood3.answer_number(n))
+    .Some(known.Ours.pretend(call, at, known.Made { supply: d.supply, mine: d.minted, visitor }) ?? blood3.answer_number(0))
 }
 
 /// Who holds a token, as the contract would put it.

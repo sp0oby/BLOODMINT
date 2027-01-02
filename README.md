@@ -14,8 +14,8 @@
 </div>
 
 > [!WARNING]
-> **BloodMint is early (`0.7.1`) and will change, with no backward compatibility before `1.0`.**
-> It targets Blood `0.0.30`, which is pre-alpha. Neither the page nor the sample contract is audited. Try your whole mint on a testnet first.
+> **BloodMint is early (`0.8.0`) and will change, with no backward compatibility before `1.0`.**
+> It targets Blood `0.0.30`, which is pre-alpha. No professional has audited the pages or the sample contract: see [Security](docs/security.md). Try your whole mint on a testnet first.
 
 Fork it, edit one file, and get a static mint page you can host anywhere. The page, its style and its settings are all Blood: no HTML, CSS or JavaScript files, and no npm.
 
@@ -29,9 +29,10 @@ Fork it, edit one file, and get a static mint page you can host anywhere. The pa
 
 ## What's inside
 
-- **The whole page in Blood.** What it shows, what its buttons do and how it looks. It compiles to a WebAssembly file of about 257 KB compressed.
+- **The whole page in Blood.** What it shows, what its buttons do and how it looks. It compiles to a WebAssembly file of about 281 KB compressed.
 - **A page to run it from.** Deploy the contract, open the mint, set prices, reveal the art and withdraw, all with your wallet. No Foundry, and no keys in a terminal.
 - **A gallery.** After the reveal, people can filter the collection by trait and sort it by rarity.
+- **Your own contract, if you have one.** One command connects the page to it. HashLips, other ERC721A contracts and OpenSea drops are ready made.
 - **Allowlist and public phases.** The page follows the contract, so it opens by itself when you change the phase.
 - **A rehearsal before every mint.** The page runs the mint against the chain first. If it would fail, the wallet never opens and the page says why.
 - **The reveal.** After a mint, the pieces you got take over the sheet, with their traits. If the art is still hidden, they appear by themselves once you reveal it.
@@ -59,7 +60,7 @@ Fork it, edit one file, and get a static mint page you can host anywhere. The pa
 
 Art already done? Start here. If not, start with BloodLips and come back at [Go live](#go-live).
 
-You also need an IPFS service for the art, [Foundry](https://getfoundry.sh) to deploy the contract, and any static web host.
+You also need an IPFS service for the art, a browser wallet, and any static web host.
 
 ## Quick start
 
@@ -208,11 +209,10 @@ Your wallet confirms everything, so no key ever goes into a file or a terminal. 
 1. In `drop.blood`, set your collection's `name` and the `chain` it goes on:
 
    ```blood
-   chain: blood3.Chain { id: 8453, name: "Base", rpc: "https://your-rpc.example", explorer: "https://basescan.org", symbol: "ETH" }
-       .backed_by(["https://another-rpc.example"]),
+   chain: blood3.base("https://your-rpc.example").backed_by(["https://another-rpc.example"]),
    ```
 
-   Use your own RPC for a real mint, because the public ones are rate limited. Add at least one backup from a different company. Visitors can see the address, so restrict the key to your domain. The contract needs a chain with Ethereum's Cancun upgrade.
+   [40 networks](https://github.com/sp0oby/BLOOD3/blob/main/docs/tokens.md#networks) have a name like that, and any other works too. Use your own RPC for a real mint, because the public ones are rate limited. Add at least one backup from a different company. Visitors can see the address, so restrict the key to your domain. The contract needs a chain with Ethereum's Cancun upgrade.
 
 2. Start the owner page, connect your wallet, and fill in the supply, prices and royalty. If your art came from BloodLips, paste the hash from `build/provenance.txt`. The wallet you connect becomes the owner.
 3. Press Deploy. It's one transaction, and the page shows what it costs first. Minting stays closed until you open it.
@@ -248,7 +248,7 @@ Your contract needs the address of your metadata folder. In BloodLips, `blood ru
 { "name": "Still at the printer", "description": "The art is revealed after the mint.", "image": "ipfs://YOUR_PICTURE" }
 ```
 
-"Lock the art" stops it from ever changing again. Nobody can undo that.
+"Lock the art" fixes the address of your pieces' files for good, and nobody can undo that. It only means something on `ipfs://` or `ar://`, so the page doesn't offer it anywhere else. Your collection's own name and picture can still change.
 
 The page reads the art through the `gateways` in `drop.blood`, and moves on when one doesn't answer. Those are public and can be slow or turn visitors away, so put your IPFS service's own gateway first for a real mint.
 
@@ -267,7 +267,7 @@ gallery: "gallery.json",
 
 What people pay stays in the contract until you move it. The owner page shows how much there is, and "Withdraw" sends all of it to the address you choose. Check the address first, because it can't be undone.
 
-The owner page also changes prices and the royalty, and mints pieces for you or your team for free.
+The owner page also changes prices and the royalty, which is 10% at most, and mints pieces for you or your team for free.
 
 <details>
 <summary><b>The same from a terminal</b></summary>
@@ -278,10 +278,10 @@ With [Foundry](https://getfoundry.sh), edit the values in `contracts/script/Depl
 cd contracts
 forge install OpenZeppelin/openzeppelin-contracts@v5.6.1 foundry-rs/forge-std --no-git
 cast wallet import deployer --interactive
-forge script script/Deploy.s.sol --rpc-url YOUR_RPC --account deployer --sender YOUR_ADDRESS --broadcast -g 900
+forge script script/Deploy.s.sol --rpc-url YOUR_RPC --account deployer --sender YOUR_ADDRESS --broadcast -g 750
 ```
 
-`-g 900` raises the gas limit. Ethereum's Glamsterdam upgrade charges more for new storage, and Foundry 1.7.1 still guesses by the old rules. You pay for the gas that's used, not the limit.
+`-g 750` raises the gas limit, and stays under the most Ethereum allows for one transaction. Ethereum's Glamsterdam upgrade charges more for new storage, and Foundry 1.7.1 still guesses by the old rules. You pay for the gas that's used, not the limit.
 
 Everything after that is `cast send CONTRACT ... --rpc-url YOUR_RPC --account deployer`:
 
@@ -294,7 +294,7 @@ Everything after that is `cast send CONTRACT ... --rpc-url YOUR_RPC --account de
 | `"setHiddenURI(string)" "ipfs://..."` | One stand-in for every piece until then |
 | `"setContractURI(string)" "ipfs://..."` | Another file for your collection's details |
 | `"lockMetadata()"` | Fix the art's address for good |
-| `"setRoyalty(address,uint96)" ADDRESS 500` | Ask marketplaces for 5% of each sale |
+| `"setRoyalty(address,uint96)" ADDRESS 500` | Ask marketplaces for 5% of each sale. `1000` is the most |
 | `"reserve(address,uint256)" ADDRESS 10` | Mint some for free |
 | `"withdraw(address)" YOUR_ADDRESS` | Take out the money |
 
@@ -302,13 +302,17 @@ Everything after that is `cast send CONTRACT ... --rpc-url YOUR_RPC --account de
 
 ### Bring your own contract
 
-Make typed functions from your contract's ABI:
+Already have a contract? Set `chain` in `drop.blood`, then:
 
 ```sh
-blood run binder.main -- path/to/YourContract.json bloodmint.nft nft/nft.blood
+blood run connect.main -- 0xYOUR_CONTRACT
 ```
 
-Then run `blood check`. If a name differs from the sample contract, it points at each call to change: most are in `sale` near the top of `page.blood`, and a few in `demo.blood` and `owner/owner.blood`.
+It gets your contract's verified functions, works out which one mints and what it costs, asks the contract to check, and writes `contract.blood`. It knows HashLips and OpenSea drops by itself. Anything it can't work out it lists, and the page won't mint until you've filled that in. It never guesses a price.
+
+Parts your contract doesn't have, such as an allowlist or a limit, disappear from both pages. [Connecting your own contract](docs/contracts.md) has the ready-made connections, what to tell an agent, and the limits.
+
+Read `contract.blood` before you go live, and mint once on a testnet.
 
 ## How it works
 
@@ -318,13 +322,17 @@ Then run `blood check`. If a name differs from the sample contract, it points at
 | `page.blood` | The page: what it shows and what the buttons do |
 | `look.blood` | The style |
 | `gallery.blood` | The gallery |
+| `contract.blood`, `owner/contract.blood` | Which contract the pages talk to, and how |
+| `contracts-known/`, `owner/known/` | The ready-made connections |
+| `questions.blood` | What the page asks a contract |
+| `connect/` | The command that connects yours |
 | `owner/` | The owner's page |
 | `contracts/` | The sample contract, its tests, and the compiled code the owner page deploys |
 | `AGENTS.md` | What a coding agent needs to know |
 | `demo.blood` | The pretend chain and wallet, also used by the tests |
 | `nft/nft.blood` | The contract as typed Blood functions, made from its ABI |
 | `main.blood`, `settings.blood`, `color.blood` | The commands, the checks, and the colors picked from the art |
-| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.5.0`, the library that talks to wallets and the chain |
+| `blood3/` | A copy of [Blood3](https://github.com/sp0oby/BLOOD3) `0.6.0`, the library that talks to wallets and the chain |
 
 Browsers only let JavaScript talk to wallets, so the finished site has one script of about 150 lines. It comes from Blood3, carries messages and makes no decisions.
 
@@ -335,6 +343,7 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 - **WalletConnect hasn't met every wallet.** It has connected a real phone through WalletConnect's own relay, and it's tested against an older release of their wallet library. Try it with the wallets your people use before you launch.
 - **The page trusts your RPCs** for what it shows. The wallet still shows the real transaction before signing.
 - **Minting costs gas.** On Ethereum the sample contract used about 118,000 gas for a first mint of one and 151,000 for three, before the Glamsterdam upgrade. Expect more on a chain that has it.
+- **Other contracts:** ERC-721 only. Mints that need a signature, a token id or an ERC-20 payment have to be written by hand, and allowlists made on OpenSea's own site don't work here.
 - **The allowlist is a list of addresses** with one shared limit, not an amount per address.
 
 ## Credits
@@ -342,11 +351,21 @@ Browsers only let JavaScript talk to wallets, so the finished site has one scrip
 - **[Blood](https://github.com/anomalyco/blood)** by Anomaly (MIT). BloodMint depends on its `html`, `http`, `image` and `uint` packages.
 - **[Blood3](https://github.com/sp0oby/BLOOD3)** (MIT), included in `blood3/`.
 - **[OpenZeppelin Contracts](https://github.com/OpenZeppelin/openzeppelin-contracts)** (MIT). The sample contract is built on them.
+- **HashLips'** NFT ERC721 Collection, **[ERC721A](https://github.com/chiru-labs/ERC721A)** and **[SeaDrop](https://github.com/ProjectOpenSea/seadrop)**, whose public functions the ready-made connections call. Only the lists of those functions are here, none of their code.
 - **[League Gothic](https://github.com/theleagueof/league-gothic)** and **[Special Gothic](https://github.com/AlistairMcCready/Special-Gothic)** are the typefaces, both under the SIL Open Font License ([one](fonts/league-gothic-LICENSE.txt), [two](fonts/special-gothic-LICENSE.txt)). The wordmark is drawn from [DM Sans](https://github.com/googlefonts/dm-fonts), under the same license.
 
 No code is copied from other Blood projects.
 
 ## Changelog
+
+**0.8.0**
+
+- Use the page with a contract you already have: `blood run connect.main -- 0xYOUR_CONTRACT`. HashLips, ERC721A style contracts and OpenSea drops are ready made.
+- The contract and the pages went through a security review. What it found is fixed, and listed in [Security](docs/security.md).
+- **The contract:** ownership can't be given up with money inside, a withdrawal needs a real address, zero supply or limit is refused, and the royalty stops at 10%. Collections you've already deployed keep working, and can't be changed: read [Security](docs/security.md) for what to avoid with them.
+- "Lock the art" says what it really locks, and is only offered for `ipfs://` and `ar://`.
+- Blood3 0.6.0: quicker loading, named networks, and pages that follow a mint someone sped up or cancelled.
+- The deploy command from a terminal no longer asks for more gas than Ethereum allows.
 
 **0.7.1**
 

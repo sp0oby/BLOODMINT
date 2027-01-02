@@ -1,0 +1,182 @@
+namespace connect
+
+fn view_fn(name: str, gives: str) -> str { "{\"type\":\"function\",\"name\":\"$name\",\"stateMutability\":\"view\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"$gives\"}]}" }
+fn write_fn(name: str, how: str, args: str) -> str { "{\"type\":\"function\",\"name\":\"$name\",\"stateMutability\":\"$how\",\"inputs\":[$args],\"outputs\":[]}" }
+fn arg(name: str, t: str) -> str { "{\"name\":\"$name\",\"type\":\"$t\"}" }
+fn base() -> Vec<str> { ["{\"type\":\"function\",\"name\":\"ownerOf\",\"stateMutability\":\"view\",\"inputs\":[${arg("id", "uint256")}],\"outputs\":[${arg("", "address")}]}", "{\"type\":\"function\",\"name\":\"tokenURI\",\"stateMutability\":\"view\",\"inputs\":[${arg("id", "uint256")}],\"outputs\":[${arg("", "string")}]}", view_fn("owner", "address")] }
+fn found(more: Vec<str>) -> Found {
+    let all = base()
+    for m in more { all.push(m.clone()) }
+    work_out(clean("[${std.text.join(all, ",")}]") ?? Clean { items: [], dropped: 0 })
+}
+fn why(r: Found) -> str { let out = ""; for g in r.todo { out.push("${g.why}; ") }; out }
+
+test "the usual contract is worked out whole" {
+    let r = found([write_fn("publicMint", "payable", arg("quantity", "uint256")), view_fn("cost", "uint256"), view_fn("maxSupply", "uint16"), view_fn("totalSupply", "uint256"), view_fn("saleActive", "bool"), write_fn("setCost", "nonpayable", arg("c", "uint64")), write_fn("setSaleActive", "nonpayable", arg("on", "bool")), write_fn("withdraw", "nonpayable", arg("to", "address"))])
+    assert r.todo.is_empty() && r.kind == .Own && r.price is .Some(_) && r.set_price is .Some(_) && r.set_active is .Some(_) && r.withdraw is .Some(_)
+    let files = own(r, "namespace bloodmint.abi")
+    assert files.len() == 3 && files[1].text.contains("abi.at(at).public_mint(n).paying(cost)") && files[1].text.contains("bloodmint.widen(link.get(c.max_supply()))") && files[2].text.contains("bloodmint.narrow(all)")
+}
+
+test "money is never guessed" {
+    let mint = write_fn("mint", "payable", arg("quantity", "uint256"))
+    // Nothing says what it costs, or too much does.
+    let odd_prices: Vec<Vec<str>> = [[], [view_fn("price", "uint256"), view_fn("mintPrice", "uint256")], [view_fn("earlyBirdPrice", "uint256")], [view_fn("price", "uint256"), view_fn("discountPrice", "uint256")], [view_fn("price", "uint256"), view_fn("mintFee", "uint256")], [view_fn("price", "uint256"), view_fn("paymentToken", "address")], [view_fn("price", "string")], [view_fn("price", "uint256[]")], [view_fn("price", "int256")]]
+    for prices in odd_prices {
+        let all: Vec<str> = [mint.clone()]
+        for p in prices { all.push(p.clone()) }
+        let r = found(all)
+        let text = own(r, "")[1].text.clone()
+        assert r.price is .None && !r.free && !r.todo.is_empty()
+        assert !text.contains("        .Ok(") && text.contains("can't mint yet") && !text.contains("fn unfinished(_c: Yours) -> Vec<str> {\n        [\n        ]")
+    }
+    // A number that isn't clearly how many, and more than one way to mint.
+    let odd_mints: Vec<Vec<str>> = [[write_fn("mint", "payable", arg("tokenId", "uint256"))], [write_fn("mint", "payable", arg("", "uint256"))], [write_fn("mint", "payable", "${arg("quantity", "uint256")},${arg("code", "bytes")}")], [mint.clone(), write_fn("publicMint", "payable", arg("quantity", "uint256"))], [write_fn("mint", "nonpayable", "${arg("to", "address")},${arg("quantity", "uint256")}")], [write_fn("buy", "payable", arg("quantity", "uint256"))]]
+    for mints in odd_mints {
+        let all: Vec<str> = [view_fn("price", "uint256")]
+        for m in mints { all.push(m.clone()) }
+        let r = found(all)
+        assert r.mint is .None && why(r).contains("mint with") && !own(r, "")[1].text.contains("        .Ok(")
+    }
+    // A mint that takes no coins is free, unless there's a price as well.
+    let gift = write_fn("mint", "nonpayable", arg("quantity", "uint256"))
+    assert found([gift.clone()]).free && !found([gift, view_fn("price", "uint256")]).free
+}
+
+test "what isn't certain is said, not assumed" {
+    let fine: Vec<str> = [write_fn("mint", "payable", arg("amount", "uint256")), view_fn("price", "uint256")]
+    let phased = fine.clone()
+    phased.push(view_fn("saleState", "uint8"))
+    assert why(found(phased)).contains("whether the mint is open")
+    let taking = fine.clone()
+    taking.push(write_fn("withdraw", "nonpayable", arg("token", "address")))
+    assert found(taking).withdraw is .None
+    let both = fine.clone()
+    both.push(view_fn("paused", "bool"))
+    both.push(view_fn("saleActive", "bool"))
+    both.push(write_fn("flipSaleState", "nonpayable", ""))
+    assert found(both).flip is .None
+}
+
+test "the ready-made ones are recognised" {
+    fn_all(OURS, .Ours)
+    fn_all(HASHLIPS, .HashLips)
+}
+
+/// An ABI with exactly these signatures.
+fn fn_all(all: [str], want: Kind) {
+    let out: Vec<str> = []
+    for s in all {
+        let open: u64 = 0
+        while s.byte(open) != '(' { open += 1 }
+        let args: Vec<str> = []
+        for t in s[open + 1..s.len() - 1].clone().split(",") { if !t.is_empty() { args.push(arg("x", t)) } }
+        out.push(write_fn(s[0..open].clone(), "nonpayable", std.text.join(args, ",")))
+    }
+    let .Some(c) = clean("[${std.text.join(out, ",")}]") else { assert false; return }
+    assert work_out(c).kind == want
+    out.clear()
+    assert work_out(Clean { items: [], dropped: 0 }).kind == .Own
+}
+
+test "nothing in an ABI can write code, or reach the terminal" {
+    let bad = ["x\\\") } fn evil() { \\\"", "a\\nfn evil() {}", "$${evil()}", "$$evil", "\\u001b[31mred", "a b", "a-b", "é", "", "_", "1a", "x\\u0000", "../../evil", "//x"]
+    for b in bad {
+        let .Some(c) = clean("[${view_fn(b, "uint256")},${write_fn("mint", "payable", arg(b, "uint256"))},${write_fn("fine", b, "")},${view_fn("typed", b)},{\"type\":\"$b\",\"name\":\"odd\"},{\"type\":\"error\",\"name\":\"$b\",\"inputs\":[]},{\"type\":\"event\",\"name\":\"$b\",\"inputs\":[]},{\"type\":\"function\",\"name\":\"s\",\"stateMutability\":\"view\",\"inputs\":[{\"name\":\"q\",\"type\":\"tuple\",\"internalType\":\"struct $b\",\"components\":[${arg(b, "uint8")}]}],\"outputs\":[]}]") else { continue }
+        // Only the ones whose bad part was a hint are left, without it.
+        for i in c.items { assert i.name == "mint" || i.name == "s" }
+        let code = blood3.bind(rewrite(c, false), "bloodmint.abi", "your contract's ABI") catch { blood3.CannotBind { .. } => "" }
+        let r = work_out(c)
+        let all = "$code${own(r, code)[0].text}${own(r, code)[1].text}${own(r, code)[2].text}"
+        for l in c.items { all.push(l.line()) }
+        assert !all.contains("evil") && !all.contains("\u{1b}") && !all.contains("red")
+        for k in 0..all.len() { let x = all.byte(k); assert x == '\n' || x >= 32 && x < 127 }
+    }
+    assert plain("a\u{1b}[2J\nb\u{7}") == "a?[2J?b?" && plain("é") == "??"
+}
+
+test "odd ABIs are refused whole" {
+    for bad in ["", "null", "7", "{}", "{\"abi\":7}", "\"[]\"", "{\"abi\":{}}", "[", "<html>"] { assert clean(bad) is .None }
+    let deep = arg("x", "uint8")
+    for _ in 0..40u64 { deep = "{\"name\":\"x\",\"type\":\"tuple\",\"components\":[$deep]}" }
+    assert (clean("[${write_fn("mint", "payable", deep)}]") ?? Clean { items: [], dropped: 0 }).dropped == 1
+    for t in ["uint257", "uint7", "uint0", "uint08", "bytes33", "bytes0", "uint256[", "uint256]", "uint256[0]", "uint256[99999999999]", "uint256[][][][]", "fixed128x18", "function", "mapping", "address payable"] { assert !is_type(t) }
+    for t in ["uint", "uint8", "int256", "bytes", "bytes32", "address[]", "tuple[3][]", "string"] { assert is_type(t) }
+}
+
+test "a changed file is never taken for ours" {
+    let f = ready(.Ours)[0].text.clone()
+    assert is_untouched(f) && is_untouched(f.replace("\n", "\r\n")) && is_untouched(ready(.SeaDrop)[1].text)
+    for t in [f.replace("Ours {}", "SeaDrop {}"), "$f ", "$f\n// mine", "\n$f", "", f.replace("sample", "Sample")] { assert !is_untouched(t) }
+}
+
+test "arguments and answers are read strictly" {
+    let a = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
+    assert read_args([a.clone()]) is .Some(_)
+    let .Some(all) = read_args([a.clone(), "--abi", "x.json", "--force"]) else { fail std.NotFound {} }
+    assert all.abi == "x.json" && all.force
+    let wrong: Vec<Vec<str>> = [[], ["demo"], ["0x70997970C51812dc3A010C7d01b50e0d17dc79c8"], [a.clone(), a.clone()], [a.clone(), "--abi"], [a.clone(), "--what"], ["0x0000000000000000000000000000000000000000"]]
+    for bad in wrong { assert read_args(bad) is .None }
+    let low = lower(a)
+    let word = "0x000000000000000000000000${low[2..42]}"
+    assert address_in(word) == blood3.Address.parse(a) && address_in("0x01${word[4..66]}") is .None && address_in("0x") is .None && address_in("0x${std.text.join(Vec.filled(64, "0"), "")}") is .None
+    let code = "0x363d3d373d3d3d363d73${low[2..42]}5af43d82803e903d91602b57fd5bf3"
+    assert clone_of(code) == blood3.Address.parse(a) && clone_of("${code}00") is .None && clone_of(code.replace("5af4", "5af5")) is .None && clone_of("") is .None
+}
+
+/// An ABI with exactly these signatures, as views.
+fn views(all: [str], more: Vec<str>) -> Clean {
+    let out: Vec<str> = []
+    for s in all {
+        let open: u64 = 0
+        while s.byte(open) != '(' { open += 1 }
+        let args: Vec<str> = []
+        for t in s[open + 1..s.len() - 1].clone().split(",") { if !t.is_empty() { args.push(arg("x", t)) } }
+        out.push(write_fn(s[0..open].clone(), "view", std.text.join(args, ",")))
+    }
+    for m in more { out.push(m.clone()) }
+    clean("[${std.text.join(out, ",")}]") ?? Clean { items: [], dropped: 0 }
+}
+
+test "a fork with a price of its own isn't taken for the original" {
+    assert work_out(views(HASHLIPS, [])).kind == .HashLips && work_out(views(OURS, [])).kind == .Ours
+    for extra in ["whitelistCost", "wlCost", "mintFee", "presalePrice", "paymentToken"] {
+        assert work_out(views(HASHLIPS, [view_fn(extra, "uint256")])).kind == .Own
+        assert work_out(views(OURS, [view_fn(extra, "uint256")])).kind == .Own
+    }
+}
+
+test "leaving out structs never changes which function is called" {
+    let twin = "{\"type\":\"function\",\"name\":\"mint\",\"stateMutability\":\"payable\",\"inputs\":[{\"name\":\"o\",\"type\":\"tuple\",\"internalType\":\"struct A.Order\",\"components\":[${arg("a", "uint256")}]}],\"outputs\":[]}"
+    let other = "{\"type\":\"function\",\"name\":\"other\",\"stateMutability\":\"payable\",\"inputs\":[{\"name\":\"o\",\"type\":\"tuple\",\"internalType\":\"struct B.Order\",\"components\":[${arg("b", "address")}]}],\"outputs\":[]}"
+    let all = base()
+    for m in [twin, other, write_fn("mint", "payable", arg("quantity", "uint256")), write_fn("mint", "payable", arg("tokenId", "uint112")), view_fn("price", "uint256")] { all.push(m.clone()) }
+    let .Some(c) = clean("[${std.text.join(all, ",")}]") else { fail std.NotFound {} }
+    let .Some(m) = work_out(c, true).mint else { fail std.NotFound {} }
+    let code = blood3.bind(rewrite(c, true), "bloodmint.abi", "x") catch { blood3.CannotBind { .. } => "" }
+    assert m.call == "mint" && code.contains("fn Contract.${m.call}(c: Contract, quantity: uint.U256)")
+}
+
+test "names the generated file can't hold are left out" {
+    for bad in ["clone", "copy", "reason", "toOwned"] { assert (clean("[${view_fn(bad, "uint256")}]") ?? Clean { items: [], dropped: 0 }).dropped == 1 }
+    let .Some(c) = clean("[${write_fn("mint", "payable", arg("self", "uint256"))}]") else { fail std.NotFound {} }
+    assert c.items[0].inputs[0].name.is_empty()
+}
+
+test "a pause on top of a switch takes two presses, and says so" {
+    let r = found([write_fn("mint", "payable", arg("quantity", "uint256")), view_fn("price", "uint256"), view_fn("paused", "bool"), view_fn("saleActive", "bool"), write_fn("setSaleActive", "nonpayable", arg("on", "bool")), write_fn("setPaused", "nonpayable", arg("on", "bool"))])
+    let text = own(r, "")[2].text.clone()
+    assert text.contains("if link.get(c.paused()) == .Some(true) { .Some(c.set_paused(false)) } else { .Some(c.set_sale_active(true)) }") && text.contains("paused as well")
+}
+
+test "a pause without a switch leaves the allowlist phase open" {
+    let r = work_out(views(["ownerOf(uint256)"], [write_fn("mint", "payable", arg("quantity", "uint256")), view_fn("cost", "uint256"), view_fn("paused", "bool"), write_fn("whitelistMint", "payable", "${arg("quantity", "uint256")},${arg("proof", "bytes32[]")}"), view_fn("whitelistMintEnabled", "bool"), view_fn("merkleRoot", "bytes32"), view_fn("whitelistCost", "uint256")]))
+    assert r.list_price is .Some(_)
+    r.leaf = .Some(.Packed)
+    assert own(r, "")[1].text.contains("if everyone && !stopped { .Everyone } else if listed { .List }")
+}
+
+test "each way of hashing the allowlist comes with its root" {
+    let all = roots("0x70997970C51812dc3A010C7d01b50e0d17dc79C8\n0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC\n")
+    assert all.len() == 2 && all[0].contains("encodePacked") && all[0].contains("0x343750465941b29921f50a28e0e43050e5e1c2611a3ea8d7fe1001090d5e1436") && roots("nope").is_empty()
+}

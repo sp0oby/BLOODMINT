@@ -38,6 +38,8 @@ struct Scan {
     key: str,
     rpc: str,
     filter: str,
+    at: Address,
+    topics: Vec<Option<Vec<u8>>>,
     since: Since,
     round: u64,
     waiting: bool,
@@ -86,7 +88,7 @@ pub fn Link.past_on<T: std.Storable + std.Clone>(mut l: Link, c: Chain, search: 
         let complete = if l.scans[i].done is .Some(d) { d + AGAIN >= head && head > 0 || d >= head && head > 0 } else { false }
         return Past { found, complete, stuck: l.scans[i].stuck }
     }
-    l.scans.push(Scan { key, rpc: c.rpc.clone(), filter, since, round: l.round, waiting: false, stuck: false, first: .None, done: .None, width: 1 << 40, most: 1 << 40, entries: [] })
+    l.scans.push(Scan { key, rpc: c.rpc.clone(), filter, at: search.at, topics: search.topics.clone(), since, round: l.round, waiting: false, stuck: false, first: .None, done: .None, width: 1 << 40, most: 1 << 40, entries: [] })
     Past { found: [], complete: false, stuck: false }
 }
 
@@ -132,6 +134,13 @@ fn scan_on(mut l: Link) {
     }
 }
 
+/// Whether an event is from this contract, with these topics.
+fn fits(log: Log, at: Address, topics: Vec<Option<Vec<u8>>>) -> bool {
+    if log.address != at || log.topics.len() < topics.len() { return false }
+    for i in 0..topics.len() { if topics[i] is .Some(t) { if log.topics[i] != t { return false } } }
+    true
+}
+
 fn take_logs(mut l: Link, key: str, from: u64, to: u64, ok: bool, v: std.json.Value) {
     for i in 0..l.scans.len() {
         if l.scans[i].key != key { continue }
@@ -150,7 +159,11 @@ fn take_logs(mut l: Link, key: str, from: u64, to: u64, ok: bool, v: std.json.Va
             if one is .Some(x) {
                 let .Some(log) = log_in(x) else { continue }
                 let .Some(n) = parse_quantity(text_at(x, "blockNumber")) else { continue }
-                kept.push(Entry { log, block: block_number(n), tx: text_at(x, "transactionHash") })
+                // Only what was asked for: a generated reader looks at the event, not at who sent it.
+                let block = block_number(n)
+                if block < from || block > to || !fits(log, l.scans[i].at, l.scans[i].topics) { continue }
+                let tx = text_at(x, "transactionHash")
+                kept.push(Entry { log, block, tx: if is_hash(tx) { tx } else { "" } })
             }
         }
         l.scans[i].entries = move kept

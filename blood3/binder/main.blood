@@ -5,7 +5,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() != 3 {
-            std.sys.Stdio.eprintln("usage: blood run binder.main -- ABI.json NAMESPACE OUT.blood\n\n  blood run binder.main -- contracts/out/Mint.sol/Mint.json shop.nft nft/nft.blood")
+            std.sys.Stdio.eprintln("usage: blood run binder.main -- ABI.json NAMESPACE OUT.blood\n\n  blood run binder.main -- contracts/out/Mint.sol/Mint.json shop.nft nft/nft.blood\n\nThe ABI can also be lines of Solidity, such as: function price() view returns (uint256)")
             return 2
         }
         try {

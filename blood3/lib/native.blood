@@ -1,0 +1,16 @@
+namespace blood3
+
+// What programs outside a browser need from this library. The `node` package uses these, so that both
+// read an RPC's answers by the same rules.
+
+/// Whether an RPC's error means the RPC itself is the problem. `error` holds its code, message and data.
+pub fn outage(error: std.json.Value) -> bool { is_outage(error) }
+
+/// One event from an RPC's JSON. `None` if it isn't one.
+pub fn log_from(json: std.json.Value) -> Option<Log> { log_in(json) }
+
+/// The text of a plain `require(..., "text")`, from what a contract said when it refused.
+pub fn refusal_text(data: Vec<u8>) -> Option<str> { said(data) }
+
+/// The address and topics of a search, as `eth_getLogs` takes them. It goes inside the filter's braces.
+pub fn Search.fields<T>(s: Search<T>) -> str { s.filter() }

@@ -1,0 +1,352 @@
+namespace blood3
+
+// Several transactions at once, and what became of one that was sped up or cancelled in the wallet.
+
+/// How a transaction that took another's place compares with it.
+@derive(Copy, Eq, Show)
+pub enum Swapped {
+    /// It does the same: same address, coins and data. Usually it just pays a higher fee.
+    SameThing,
+    /// It sends nothing to the sender itself, which is how wallets cancel.
+    Cancelled,
+    SomethingElse,
+}
+
+/// A transaction that was replaced from the wallet, and what's on the chain instead.
+@derive(Eq, Show)
+pub struct Swap {
+    was: str,
+    hash: str,
+    how: Swapped,
+}
+
+/// One of the page's transactions.
+@derive(Eq, Show)
+pub struct Job {
+    id: u64,
+    /// What the page called it in `Link.start`.
+    label: str,
+    /// Where it is now. `None` once it has failed.
+    tx: Tx,
+    failure: Option<Failure>,
+    /// Empty until the wallet has sent it. After a speed-up it's the new one.
+    hash: str,
+    created: Option<Created>,
+    /// Set if something else took its place.
+    swap: Option<Swap>,
+    /// The network it went to.
+    chain: Chain,
+}
+
+/// Whether it's still on its way: being checked, in the wallet, or waiting for the network.
+pub fn Job.is_open(j: Job) -> bool { match j.tx { .None | .Done { .. } => false, _ => true } }
+
+/// What a transaction does, apart from its fee.
+@derive(Eq)
+struct Order { to: Option<Address>, value: uint.U256, input: Vec<u8> }
+
+/// Looking for the block where a nonce was used. The account had used it by `high`, and not yet at `low`.
+struct Hunt {
+    head: u64,
+    low: Option<u64>,
+    high: u64,
+    step: u64,
+    asked: u64,
+    /// The RPC can't say how things were at a past block, so read the newest blocks one by one.
+    walking: bool,
+    left: u64,
+}
+
+/// A job, and what it takes to follow it.
+struct Watch {
+    job: Job,
+    /// From `Link.send`, so it isn't kept once the page has moved on.
+    plain: bool,
+    order: Order,
+    /// Who sent it, with which nonce, and what the RPC says it does. Wallets may add to the data.
+    by: Option<Address>,
+    nonce: Option<u64>,
+    seen: Option<Order>,
+    /// How many times in a row the nonce looked used.
+    gone: u64,
+    hunts: u64,
+    hunt: Option<Hunt>,
+}
+
+/// The most transactions the page keeps at once.
+const MOST_JOBS: u64 = 32
+/// The most questions in one hunt, and the most whole blocks to read when there's no better way.
+const MOST_ASKED: u64 = 80
+const MOST_WALKED: u64 = 12
+
+// For pages.
+
+/// Whether another transaction can be started now: the wallet has nothing open. Earlier ones may still be
+/// waiting for the network.
+pub fn Link.can_start(l: Link) -> bool {
+    if l.seal == .Waiting || l.now == .Checking || l.now == .Signing { return false }
+    l.jobs.len() < MOST_JOBS || oldest_finished(l) is .Some(_)
+}
+
+/// Like `send`, but it can also start while earlier transactions wait for the network. `label` is for you, to tell
+/// them apart in `jobs`. `tx`, `created` and `failure` follow the newest. Returns its id, or `None` if it couldn't
+/// start: the wallet is busy, or `failure` says why.
+pub fn Link.start(mut l: Link, w: Write, label: str = "") -> Option<u64> {
+    if !l.can_start() { return .None }
+    l.problem = .None
+    if !is_ready(l) { l.problem = .Some(.NotConnected); return .None }
+    if w.data is .None { l.problem = .Some(.BadArguments); return .None }
+    put_away(mut l)
+    begin(mut l, w, label, false)
+    .Some(l.front)
+}
+
+/// Every transaction the page has going, and finished ones you haven't forgotten. Oldest first.
+pub fn Link.jobs(l: Link) -> Vec<Job> { let out: Vec<Job> = []; for w in l.jobs { out.push(w.job.clone()) }; out }
+
+/// One of them.
+pub fn Link.job(l: Link, id: u64) -> Option<Job> { if job_at(l, id) is .Some(i) { .Some(l.jobs[i].job.clone()) } else { .None } }
+
+/// Take a finished transaction off the list. Does nothing while it's open.
+pub fn Link.forget_job(mut l: Link, id: u64) {
+    let .Some(i) = job_at(l, id) else { return }
+    if l.jobs[i].job.is_open() { return }
+    if l.front == id { l.front = 0; l.now = .None; l.problem = .None }
+    let _: Option<Watch> = try l.jobs.remove(i)
+}
+
+/// Take every finished transaction off the list.
+pub fn Link.forget_finished(mut l: Link) { for j in l.jobs() { l.forget_job(j.id) } }
+
+/// What took the place of the transaction in `tx`, if the wallet replaced it.
+pub fn Link.swap(l: Link) -> Option<Swap> { if job_at(l, l.front) is .Some(i) { l.jobs[i].job.swap.clone() } else { .None } }
+
+/// Why a job failed, in words. Empty if it didn't.
+pub fn Link.why_job(_l: Link, j: Job) -> str { if j.failure is .Some(f) { words(f, j.chain, j.swap) } else { "" } }
+
+// Keeping the list.
+
+fn job_at(l: Link, id: u64) -> Option<u64> { for i in 0..l.jobs.len() { if l.jobs[i].job.id == id { return .Some(i) } }; .None }
+
+fn oldest_finished(l: Link) -> Option<u64> { for w in l.jobs { if !w.job.is_open() { return .Some(w.job.id) } }; .None }
+
+/// The newest transaction stops being what `tx` shows. One from `send` leaves the list too.
+fn put_away(mut l: Link) {
+    if job_at(l, l.front) is .Some(i) { if l.jobs[i].plain && !l.jobs[i].job.is_open() { let _: Option<Watch> = try l.jobs.remove(i) } }
+    l.front = 0
+    l.now = .None
+}
+
+fn begin(mut l: Link, w: Write, label: str, plain: bool) {
+    if l.jobs.len() >= MOST_JOBS { if oldest_finished(l) is .Some(old) { l.forget_job(old) } }
+    let id = l.next_id
+    l.next_id += 1
+    let input: Vec<u8> = if w.data is .Some(d) { d.clone() } else { [] }
+    let order = Order { to: if w.creates { .None } else { .Some(w.to) }, value: w.value, input }
+    let job = Job { id, label: label.clone(), tx: .Checking, failure: .None, hash: "", created: .None, swap: .None, chain: l.chain.clone() }
+    l.jobs.push(Watch { job, plain, order, by: l.who, nonce: .None, seen: .None, gone: 0, hunts: 0, hunt: .None })
+    l.front = id
+    l.made = .None
+    l.write = .Some(w.clone())
+    l.now = .Checking
+    let epoch = l.epoch
+    let params = "[${order_form(l, false)},\"latest\"]"
+    ask(mut l, "rpc", "eth_call", params, .Rehearse { epoch })
+}
+
+/// Move a job along. `tx` follows if it's the newest.
+fn set_tx(mut l: Link, i: u64, move tx: Tx) {
+    if l.jobs[i].job.id == l.front { l.now = tx.clone() }
+    l.jobs[i].job.tx = move tx
+}
+
+fn fail_job(mut l: Link, i: u64, f: Failure) {
+    set_tx(mut l, i, .None)
+    l.jobs[i].job.failure = .Some(f.clone())
+    l.jobs[i].hunt = .None
+    if l.jobs[i].job.id == l.front { l.write = .None; l.problem = .Some(f.clone()) }
+}
+
+/// The newest transaction failed.
+fn give_up(mut l: Link, f: Failure) {
+    if job_at(l, l.front) is .Some(i) { fail_job(mut l, i, f); return }
+    l.now = .None
+    l.write = .None
+    l.problem = .Some(f.clone())
+}
+
+fn is_hash(s: str) -> bool { s.len() == 66 && unhex(s) is .Some(_) }
+
+/// The wallet sent the newest transaction.
+fn was_sent(mut l: Link, hash: str) {
+    let .Some(i) = job_at(l, l.front) else { return }
+    l.jobs[i].job.hash = hash.clone()
+    set_tx(mut l, i, .Sent { hash: hash.clone(), ticks: 0 })
+}
+
+/// Whether anything is waiting for the network.
+fn any_sent(l: Link) -> bool { for w in l.jobs { if w.job.tx is .Sent { .. } { return true } }; false }
+
+/// The job at `i`, if it's still waiting under this hash.
+fn waits_for(l: Link, id: u64, hash: str) -> Option<u64> {
+    let .Some(i) = job_at(l, id) else { return .None }
+    if l.jobs[i].job.tx is .Sent { .. } { if l.jobs[i].job.hash == hash { return .Some(i) } }
+    .None
+}
+
+// Waiting for the network.
+
+fn ask_job(mut l: Link, i: u64, method: str, params: str, move why: Ask) { let rpc = l.jobs[i].job.chain.rpc.clone(); ask_at(mut l, "rpc", rpc, method, params, move why) }
+
+fn tick_jobs(mut l: Link) {
+    for i in 0..l.jobs.len() {
+        let .Sent { hash, ticks } = l.jobs[i].job.tx.clone() else { continue }
+        let id = l.jobs[i].job.id
+        set_tx(mut l, i, .Sent { hash: hash.clone(), ticks: ticks + 1 })
+        let asked = false
+        for p in l.pending { if p.ask is .Receipt { id: other, .. } { if other == id { asked = true } } }
+        if asked { continue }
+        ask_receipt(mut l, i)
+        if l.jobs[i].nonce is .None { ask_job(mut l, i, "eth_getTransactionByHash", "[\"$hash\"]", .SentAs { id, hash: hash.clone() }) }
+        else if l.jobs[i].by is .Some(a) { ask_job(mut l, i, "eth_getTransactionCount", "[\"${a.lower()}\",\"latest\"]", .Nonce { id, hash: hash.clone() }) }
+    }
+}
+
+fn ask_receipt(mut l: Link, i: u64) {
+    let (id, hash) = (l.jobs[i].job.id, l.jobs[i].job.hash.clone())
+    ask_job(mut l, i, "eth_getTransactionReceipt", "[\"$hash\"]", .Receipt { id, hash: hash.clone() })
+}
+
+fn take_receipt(mut l: Link, i: u64, hash: str, v: std.json.Value) {
+    let about = std.text.ascii_lower_str(text_at(v, "transactionHash"))
+    if !about.is_empty() && about != hash { return }
+    if text_at(v, "status") == "0x1" {
+        if Address.parse(text_at(v, "contractAddress")) is .Some(at) {
+            let made = Created { at, block: block_number(parse_quantity(text_at(v, "blockNumber")) ?? uint.U256.ZERO) }
+            l.jobs[i].job.created = .Some(made)
+            if l.jobs[i].job.id == l.front { l.made = .Some(made) }
+        }
+        l.jobs[i].hunt = .None
+        set_tx(mut l, i, .Done { hash: hash.clone(), logs: logs_in(v) })
+        if l.jobs[i].job.id == l.front { l.write = .None }
+    } else { fail_job(mut l, i, .FailedOnChain) }
+    refresh(mut l)
+}
+
+/// The RPC knows the transaction, so now its nonce is known too.
+fn take_sent_as(mut l: Link, i: u64, v: std.json.Value) {
+    let .Some(n) = parse_quantity(text_at(v, "nonce")) else { return }
+    l.jobs[i].nonce = .Some(n.to_u64_saturating())
+    l.jobs[i].seen = order_in(v)
+    if Address.parse(std.text.ascii_lower_str(text_at(v, "from"))) is .Some(a) { l.jobs[i].by = .Some(a) }
+}
+
+/// How many transactions the sender has on the chain. More than our nonce means it's used: by ours, or by another.
+fn take_nonce(mut l: Link, i: u64, v: std.json.Value) {
+    let (.Some(used), .Some(mine)) = (parse_quantity(v.as_str() ?? ""), l.jobs[i].nonce) else { return }
+    if used.to_u64_saturating() <= mine { l.jobs[i].gone = 0; return }
+    // Look more than once: the receipt can lag behind the count.
+    l.jobs[i].gone += 1
+    let gone = l.jobs[i].gone
+    let hunting = l.jobs[i].hunt is .Some(_)
+    if gone >= 60 || gone >= 6 && !hunting { fail_job(mut l, i, .Replaced); refresh(mut l); return }
+    if (gone == 2 || gone == 4) && !hunting && l.jobs[i].hunts < 8 { start_hunt(mut l, i) }
+}
+
+// Finding what was sent instead. Every account's transactions are numbered, and the chain takes each number once. So
+// the count of sent transactions steps past ours in exactly one block, and that block holds whatever used it.
+
+fn order_in(v: std.json.Value) -> Option<Order> {
+    let to: Option<Address> = .None
+    let target = v.get_view("to")
+    if target is .Some(t) { if !t.is_null() { to = Address.parse(std.text.ascii_lower_str(t.as_str() ?? "")); if to is .None { return .None } } }
+    let words = text_at(v, "input")
+    if words.is_empty() { words = text_at(v, "data") }
+    let (.Some(value), .Some(input)) = (parse_quantity(text_at(v, "value")), unhex(words)) else { return .None }
+    .Some(Order { to, value, input })
+}
+
+fn start_hunt(mut l: Link, i: u64) {
+    let (id, hash) = (l.jobs[i].job.id, l.jobs[i].job.hash.clone())
+    l.jobs[i].hunts += 1
+    l.jobs[i].hunt = .Some(Hunt { head: 0, low: .None, high: 0, step: 1, asked: 0, walking: false, left: MOST_WALKED })
+    ask_job(mut l, i, "eth_blockNumber", "[]", .Head { id, hash })
+}
+
+/// Ask the next question: how many were sent by a block in between, or what's in the block that's left.
+fn hunt_on(mut l: Link, i: u64, move next: Hunt) {
+    let h = move next
+    let (id, hash, by) = (l.jobs[i].job.id, l.jobs[i].job.hash.clone(), l.jobs[i].by)
+    h.asked += 1
+    let .Some(who) = by else { l.jobs[i].hunt = .None; return }
+    if h.asked > MOST_ASKED || h.walking && h.left == 0 { l.jobs[i].hunt = .None; return }
+    let read = h.walking || h.high == 0
+    let at = h.high
+    if !read { if h.low is .Some(low) { if minus(h.high, low) <= 1 { read = true } else { at = low + (h.high - low) / 2 } } else { at = minus(h.high, h.step) } }
+    if h.walking { h.left -= 1 }
+    l.jobs[i].hunt = .Some(move h)
+    let block = quantity(uint.U256.from_u64(at))
+    if read { ask_job(mut l, i, "eth_getBlockByNumber", "[\"$block\",true]", .Body { id, hash }) }
+    else { ask_job(mut l, i, "eth_getTransactionCount", "[\"${who.lower()}\",\"$block\"]", .CountAt { id, hash, block: at }) }
+}
+
+fn take_head(mut l: Link, i: u64, ok: bool, v: std.json.Value) {
+    let found: Option<Hunt> = l.jobs[i].hunt.take()
+    let (.Some(h), .Some(n)) = (move found, parse_quantity(if ok { v.as_str() ?? "" } else { "" })) else { return }
+    h.head = block_number(n)
+    h.high = h.head
+    hunt_on(mut l, i, move h)
+}
+
+fn take_count(mut l: Link, i: u64, block: u64, ok: bool, v: std.json.Value) {
+    let found: Option<Hunt> = l.jobs[i].hunt.take()
+    let (.Some(h), .Some(mine)) = (move found, l.jobs[i].nonce) else { return }
+    let count = parse_quantity(if ok { v.as_str() ?? "" } else { "" })
+    if count is .Some(n) {
+        if n.to_u64_saturating() > mine { h.high = block; h.step = std.num.min(h.step * 2, 1 << 48) } else { h.low = .Some(block) }
+    } else { h.walking = true; h.high = h.head }
+    hunt_on(mut l, i, move h)
+}
+
+/// The transaction in `block` that `who` sent with this nonce.
+fn sent_in(block: std.json.Value, who: Address, nonce: u64) -> Option<(str, Order)> {
+    let from = who.lower()
+    let list = block.get_view("transactions")
+    let .Some(all) = list else { return .None }
+    for k in 0..all.len() {
+        let one = all.at_view(k)
+        let .Some(t) = one else { continue }
+        if std.text.ascii_lower_str(text_at(t, "from")) != from { continue }
+        let .Some(n) = parse_quantity(text_at(t, "nonce")) else { continue }
+        let hash = std.text.ascii_lower_str(text_at(t, "hash"))
+        if n != uint.U256.from_u64(nonce) || !is_hash(hash) { continue }
+        if order_in(t) is .Some(order) { return .Some((hash, order)) }
+    }
+    .None
+}
+
+fn take_body(mut l: Link, i: u64, ok: bool, v: std.json.Value) {
+    let found: Option<Hunt> = l.jobs[i].hunt.take()
+    let (.Some(h), .Some(mine), .Some(who)) = (move found, l.jobs[i].nonce, l.jobs[i].by) else { return }
+    if ok { if sent_in(v, who, mine) is .Some((hash, order)) { take_swap(mut l, i, who, hash, order); return } }
+    if !h.walking { h.walking = true; h.high = h.head } else if h.high == 0 { return } else { h.high -= 1 }
+    hunt_on(mut l, i, move h)
+}
+
+/// This is what the chain has under our nonce.
+fn take_swap(mut l: Link, i: u64, who: Address, hash: str, order: Order) {
+    l.jobs[i].gone = 0
+    // It's ours after all, and its receipt is late.
+    if hash == l.jobs[i].job.hash { return }
+    let same = order == l.jobs[i].order || l.jobs[i].seen == .Some(order.clone())
+    let how: Swapped = if same { .SameThing } else if order.to == .Some(who) && order.value.is_zero() && order.input.is_empty() { .Cancelled } else { .SomethingElse }
+    let was = if l.jobs[i].job.swap is .Some(s) { s.was.clone() } else { l.jobs[i].job.hash.clone() }
+    // The chain can change its mind, and take the first one back.
+    l.jobs[i].job.swap = if was == hash { .None } else { .Some(Swap { was, hash: hash.clone(), how }) }
+    if !same { fail_job(mut l, i, .Replaced); refresh(mut l); return }
+    l.jobs[i].job.hash = hash.clone()
+    let ticks: u64 = 0
+    if l.jobs[i].job.tx is .Sent { ticks: t, .. } { ticks = t }
+    set_tx(mut l, i, .Sent { hash: hash.clone(), ticks })
+    ask_receipt(mut l, i)
+}

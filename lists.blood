@@ -1,0 +1,55 @@
+/// Allowlists for contracts that hash them in other ways than OpenZeppelin's.
+namespace bloodmint
+
+fn before(a: [u8; 32], b: [u8; 32]) -> bool {
+    for i in 0..32u64 { if a[i] != b[i] { return a[i] < b[i] } }
+    false
+}
+
+fn joined(a: [u8; 32], b: [u8; 32]) -> [u8; 32] {
+    let both: Vec<u8> = Vec.with_capacity(64)
+    if before(a, b) { both.push_bytes(a); both.push_bytes(b) } else { both.push_bytes(b); both.push_bytes(a) }
+    std.crypto.keccak256(both)
+}
+
+/// A Merkle tree over `leaves`, one for each of `members`, with sorted pairs the way `MerkleProof.verify` checks them.
+pub fn tree(members: Vec<blood3.Address>, move leaves: Vec<[u8; 32]>) -> blood3.Allowlist {
+    let levels: Vec<Vec<[u8; 32]>> = []
+    let level = move leaves
+    while level.len() > 1 {
+        let next: Vec<[u8; 32]> = []
+        let i: u64 = 0
+        while i < level.len() {
+            next.push(if i + 1 < level.len() { joined(level[i], level[i + 1]) } else { level[i] })
+            i += 2
+        }
+        levels.push(move level)
+        level = move next
+    }
+    levels.push(move level)
+    blood3.Allowlist { members: members.clone(), levels: move levels }
+}
+
+/// The leaf older contracts use: `keccak256(abi.encodePacked(msg.sender))`.
+pub fn packed(list: blood3.Allowlist) -> blood3.Allowlist {
+    let leaves: Vec<[u8; 32]> = []
+    for m in list.members { leaves.push(std.crypto.keccak256(m.bytes)) }
+    tree(list.members, move leaves)
+}
+
+/// How a contract hashes an address on its allowlist.
+@derive(Copy, Eq, Show)
+pub enum Leaf {
+    /// `keccak256(abi.encodePacked(msg.sender))`
+    Packed,
+    /// `keccak256(bytes.concat(keccak256(abi.encode(msg.sender))))`, which OpenZeppelin recommends.
+    Twice,
+}
+
+/// allowlist.txt for a contract that uses `leaf`.
+pub fn list_for(text: str, leaf: Leaf) -> Result<blood3.Allowlist, u64> {
+    match blood3.Allowlist.parse(text) {
+        .Ok(list) => .Ok(if leaf == .Packed { packed(list) } else { list.clone() }),
+        .Err(line) => .Err(line),
+    }
+}

@@ -1,0 +1,279 @@
+/// The files this command writes. Every name in them comes from clean.blood, which only lets plain Solidity names through.
+namespace connect
+
+/// A file for the project, by its fixed path.
+@derive(Eq, Show)
+pub struct File { path: str, text: str }
+
+pub const MINT_FILE: str = "contract.blood"
+pub const OWNER_FILE: str = "owner/contract.blood"
+pub const ABI_FILE: str = "abi/abi.blood"
+
+const MARK: str = "// connect.main wrote this. Change it as you like: then it won't be overwritten. "
+
+/// The text with a last line that shows whether anyone has changed it since.
+pub fn sealed(text: str) -> str { "$text$MARK${print_of(text)}\n" }
+
+fn print_of(text: str) -> str { let h = std.crypto.sha256(std.bytes.of_str(text.replace("\r\n", "\n"))); std.enc.hex_str(h[0..8]) }
+
+/// Whether a file is still the way this command left it.
+pub fn is_untouched(text: str) -> bool {
+    let s = text.replace("\r\n", "\n")
+    let at: Option<u64> = try s.find(MARK)
+    let .Some(n) = at else { return false }
+    sealed(s[0..n].clone()) == s
+}
+
+const INTRO: str = """
+/// The contract behind this page. The line at the end is the only one to change for another one: what it returns, and its type.
+///
+///   known.Ours {}        the sample contract in contracts/, which the owner page deploys
+///   known.Erc721a {}     an ERC721A style contract. Its names are in contracts-known/erc721a.blood
+///   known.hashlips()     the HashLips contract, which is one of those, so it's still `-> known.Erc721a`
+///   known.SeaDrop {}     an OpenSea drop: ERC721SeaDrop. See contracts-known/seadrop.blood
+///
+/// For any other contract, run `blood run connect.main -- 0xYOUR_CONTRACT`. It writes this file for you.
+namespace bloodmint
+
+
+"""
+
+const OWNER_INTRO: str = """
+/// The owner page's side of your own contract. The ready-made connections bring theirs, in owner/known/, so there's nothing
+/// here until `blood run connect.main -- 0xYOUR_CONTRACT` writes it, or you do. controls.blood says what it can hold.
+namespace owner
+
+"""
+
+/// The two files for a ready-made connection.
+pub fn ready(kind: Kind) -> Vec<File> {
+    let (name, how) = match kind { .SeaDrop => ("SeaDrop", "known.SeaDrop {}"), .HashLips => ("Erc721a", "known.hashlips()"), _ => ("Ours", "known.Ours {}") }
+    [
+        File { path: MINT_FILE.clone(), text: sealed("${INTRO}pub fn yours() -> known.$name { $how }\n\n") },
+        File { path: OWNER_FILE.clone(), text: sealed(OWNER_INTRO) },
+    ]
+}
+
+/// All three files for a contract of your own. `abi` is the binder's work.
+pub fn own(r: Found, abi: str) -> Vec<File> {
+    [
+        File { path: ABI_FILE.clone(), text: sealed("${abi.trim()}\n\n") },
+        File { path: MINT_FILE.clone(), text: sealed(mint_side(r)) },
+        File { path: OWNER_FILE.clone(), text: sealed(owner_side(r)) },
+    ]
+}
+
+fn is_small(a: Arg) -> bool {
+    let k = a.kind()
+    if !k.starts_with("uint") { return false }
+    let n: Option<u64> = try std.num.parse_u64(k[4..k.len()])
+    (n ?? 256) <= 64
+}
+
+/// Asks for a number, whatever its size.
+fn number(f: Fn, args: str = "") -> str { if is_small(f.item.outputs[0]) { "bloodmint.widen(link.get(c.${f.call}($args)))" } else { "link.get(c.${f.call}($args))" } }
+
+/// A line that asks, if there's something to ask, and the one that waits for the answer.
+fn ask(mut asks: str, mut waits: str, name: str, f: Option<Fn>, is_number: bool) {
+    let .Some(g) = f else { return }
+    asks.push("        let asked_$name = ${if is_number { number(g) } else { "link.get(c.${g.call}())" }}\n")
+    waits.push("        let .Some($name) = asked_$name else { return .None }\n")
+}
+
+fn told(why: str) -> str { std.json.encode<str>(why).replace("$", "") }
+
+fn notes(all: Vec<Gap>, title: str) -> str {
+    if all.is_empty() { return "" }
+    let out = "//\n// $title\n"
+    for g in all {
+        out.push("//   ${g.why}.\n")
+        for m in g.maybe { out.push("//     $m\n") }
+    }
+    out
+}
+
+fn mint_side(r: Found) -> str {
+    let out = "/// How the mint page talks to your contract. Each answer is its own function: questions.blood explains them.\n"
+    out.push("/// abi/abi.blood has everything the contract can do, as `abi.at(at)`.\n")
+    out.push("// connect.main wrote what it was sure of. Look over the rest.\n")
+    out.push(notes(r.todo, "Finish these. Until then the page shows, but won't mint:"))
+    out.push(notes(r.look, "Worth a look:"))
+    out.push("namespace bloodmint\n\npub fn yours() -> Yours { Yours {} }\n\npub struct Yours {}\n\n")
+    out.push(match r.first {
+        .Some(n) => "/// The number of the first piece. The contract showed it.\nconst FIRST: Option<u64> = .Some($n)\n\n",
+        .None => "/// The number of the first piece: `.Some(0)` or `.Some(1)`. Look for `_startTokenId` in the source, or look at the first mint.\n/// Until it's here, the page doesn't say which piece came last.\nconst FIRST: Option<u64> = .None\n\n",
+    })
+    out.push("impl Connection for Yours {\n")
+    out.push("    fn shape(_c: Yours) -> Shape { Shape { minted: ${r.minted.is_some()}, supply: ${r.supply.is_some()}, per_wallet: ${r.per_wallet.is_some()} } }\n\n")
+
+    // The sale.
+    let asks = ""
+    let waits = ""
+    ask(mut asks, mut waits, "price", r.price, true)
+    ask(mut asks, mut waits, "supply", r.supply, true)
+    ask(mut asks, mut waits, "minted", r.minted, true)
+    ask(mut asks, mut waits, "per_wallet", r.per_wallet, true)
+    ask(mut asks, mut waits, "per_mint", r.per_mint, true)
+    ask(mut asks, mut waits, "paused", r.paused, false)
+    ask(mut asks, mut waits, "active", r.active, false)
+    ask(mut asks, mut waits, "opens", r.opens, true)
+    ask(mut asks, mut waits, "closes", r.closes, true)
+    ask(mut asks, mut waits, "revealed", r.revealed, false)
+    let list = uses_list(r)
+    if list { ask(mut asks, mut waits, "few", r.list_price, true); ask(mut asks, mut waits, "listed", r.list_active, false) }
+    let timed = r.opens is .Some(_) || r.closes is .Some(_)
+    out.push("    fn sale(_c: Yours, mut link: blood3.Link, at: blood3.Address) -> Option<Sale> {\n        let c = abi.at(at)\n$asks$waits")
+    if timed { out.push("        let now = uint.U256.from_u64(link.time())\n        if now.is_zero() { return .None }\n") }
+    let stop = if r.paused is .Some(_) { "paused" } else { "false" }
+    let on: Vec<str> = []
+    if r.active is .Some(_) { on.push("active") }
+    if r.opens is .Some(_) { on.push("!opens.is_zero() && now >= opens") }
+    let no_switch = r.active is .None && r.paused is .None && r.opens is .None && is_unsure(r)
+    out.push("        let stopped = $stop\n")
+    if r.closes is .Some(_) { out.push("        // Zero means it stays open.\n        let over = !closes.is_zero() && now > closes\n") }
+    out.push("        let everyone = ${if no_switch { "false" } else if on.is_empty() { "true" } else { std.text.join(on, " && ") }}\n")
+    // With a pause and no switch beside it, the pause is the public's own, and the allowlist has its own switch.
+    let apart = list && r.active is .None && r.opens is .None
+    let over = if r.closes is .Some(_) { "if over { .Over } else " } else { "" }
+    if apart { out.push("        // The pause only stops the public phase: the allowlist goes by its own switch.\n        let open: Open = ${over}if everyone && !stopped { .Everyone } else if listed { .List } else { .Nobody }\n") }
+    else { out.push("        let open: Open = ${over}if stopped { .Nobody } else if everyone { .Everyone } else ${if list { "if listed { .List } else { .Nobody }" } else { "{ .Nobody }" }}\n") }
+    out.push("        .Some(Sale {\n            open,\n")
+    if r.price is .Some(_) { out.push("            price: .Some(price),\n") } else if r.free { out.push("            // Minting takes no coins.\n            price: .Some(uint.U256.ZERO),\n") }
+    if list { out.push("            list_price: .Some(few),\n            list_open: ${if apart { "listed" } else { "listed && !stopped" }},\n") }
+    if r.supply is .Some(_) { out.push("            supply: limited(supply),\n") }
+    if r.minted is .Some(_) { out.push("            minted: .Some(minted),\n            newest: if FIRST is .Some(f) { newest_of(minted, f) } else { .None },\n") }
+    if r.per_wallet is .Some(_) { out.push("            per_wallet: .Some(per_wallet),\n") }
+    if r.per_mint is .Some(_) { out.push("            per_mint: .Some(per_mint),\n") }
+    if r.revealed is .Some(_) { out.push("            revealed: .Some(revealed),\n") }
+    if r.opens is .Some(_) { out.push("            opens: if now < opens { opens.to_u64_saturating() } else { 0 },\n") }
+    out.push("        })\n    }\n\n")
+
+    // The mint.
+    out.push("    /// Money: this carries exactly the price times the quantity, and nothing else.\n")
+    out.push("    fn mint(_c: Yours, mut _link: blood3.Link, at: blood3.Address, s: Sale, who: blood3.Address, quantity: u64, proof: Vec<Vec<u8>>) -> Result<blood3.Write, str> {\n")
+    if r.mint is .Some(m) { if can_pay(r) {
+        out.push("        let n = uint.U256.from_u64(quantity)\n")
+        if list { if r.list_mint is .Some(l) {
+            out.push("        if s.open == .List {\n            let .Some(few) = s.list_price else { return .Err(\"The contract didn't say what a piece costs.\") }\n            let .Some(cost) = total(few, quantity) else { return .Err(\"The price is too high to add up.\") }\n")
+            out.push("            return .Ok(abi.at(at).${l.call}(${if is_small(l.item.inputs[0]) { "quantity" } else { "n" }}, proof).paying(cost))\n        }\n")
+        } }
+        let size = m.item.inputs[m.item.inputs.len() - 1].clone()
+        let args = "${if r.mint_to { "who, " } else { "" }}${if is_small(size) { "quantity" } else { "n" }}"
+        if m.item.mutability == "payable" {
+            out.push("        let .Some(each) = s.price else { return .Err(\"The contract didn't say what a piece costs.\") }\n        let .Some(cost) = total(each, quantity) else { return .Err(\"The price is too high to add up.\") }\n")
+            out.push("        .Ok(abi.at(at).${m.call}($args).paying(cost))\n")
+        } else { out.push("        // This function takes no coins, so there's nothing to attach.\n        .Ok(abi.at(at).${m.call}($args))\n") }
+    } }
+    if r.mint is .None || !can_pay(r) {
+        out.push("        // Once you know what people call and what it costs, this is the shape of it:\n        //   let .Some(cost) = total(s.price ?? ..., quantity) else { return .Err(\"The price is too high to add up.\") }\n        //   .Ok(abi.at(at).YOUR_MINT(uint.U256.from_u64(quantity)).paying(cost))\n")
+        out.push("        .Err(\"This page isn't finished, so it can't mint yet.\")\n")
+    }
+    out.push("    }\n\n")
+    if r.counted is .Some(f) { out.push("    fn minted_by(_c: Yours, mut link: blood3.Link, at: blood3.Address, who: blood3.Address) -> Count {\n        let c = abi.at(at)\n        if ${number(f, "who")} is .Some(n) { .Is { n } } else { .Waiting }\n    }\n\n") }
+    if list { if r.leaf is .Some(l) { out.push("    /// The root on the contract is allowlist.txt hashed this way. Check that `keccak256` in its source does the same.\n    fn read_list(_c: Yours, text: str) -> Result<blood3.Allowlist, u64> { list_for(text, .${if l == .Twice { "Twice" } else { "Packed" }}) }\n\n") } }
+    if !r.errors.is_empty() {
+        out.push("    fn trouble(_c: Yours, data: Vec<u8>) -> Option<str> {\n        if data.len() < 4 { return .None }\n        let code = data[0..4].to_vec()\n")
+        for e in r.errors { out.push("        if code == blood3.selector(\"${e.0}\") { return .Some(\"${e.1}\") }\n") }
+        out.push("        .None\n    }\n\n")
+    }
+    out.push("    /// `build` stops while there's anything in here. Empty it when you're done.\n    fn unfinished(_c: Yours) -> Vec<str> {\n        [\n")
+    for g in r.todo { out.push("            ${told(g.why)},\n") }
+    out.push("        ]\n    }\n}\n\n")
+    out
+}
+
+/// Whether what a mint costs is settled.
+fn can_pay(r: Found) -> bool { r.todo.is_empty() && (r.price is .Some(_) || r.free) }
+fn is_unsure(r: Found) -> bool { for g in r.todo { if g.why.starts_with("whether the mint is open") || g.why.starts_with("paused:") || g.why.starts_with("open:") { return true } }; false }
+pub fn uses_list(r: Found) -> bool { r.list_mint is .Some(_) && r.list_active is .Some(_) && r.list_price is .Some(_) && r.root is .Some(_) && r.leaf is .Some(_) }
+
+/// One arm of `act`, for a function that takes one number.
+fn number_arm(job: str, field: str, f: Option<Fn>) -> str {
+    let .Some(g) = f else { return "" }
+    if is_small(g.item.inputs[0]) { return "            .$job => { let .Some(small) = bloodmint.narrow($field) else { return .None }; .Some(c.${g.call}(small)) },\n" }
+    "            .$job => .Some(c.${g.call}($field)),\n"
+}
+fn plain_arm(job: str, args: str, f: Option<Fn>) -> str { let .Some(g) = f else { return "" }; "            .$job => .Some(c.${g.call}($args)),\n" }
+
+fn owner_side(r: Found) -> str {
+    let list = uses_list(r)
+    let gone: Option<Fn> = .None
+    let out = "/// What the owner page can do with your contract. controls.blood explains the parts. What isn't here has no button.\n"
+    out.push("// connect.main wrote what it was sure of. abi/abi.blood has the rest, as `bloodmint.abi.at(at)`.\nnamespace owner\n\n")
+    let switch = r.set_active is .Some(_) || r.flip is .Some(_) || r.active is .None && (r.set_paused is .Some(_) || r.pause is .Some(_))
+    let can: Vec<str> = []
+    if r.owner is .Some(_) {
+        if switch { can.push("open: true"); can.push("close: true") }
+        if list && r.set_list is .Some(_) { can.push("open_list: true") }
+        if r.price is .Some(_) && r.set_price is .Some(_) { can.push("price: true") }
+        if list && r.set_list_price is .Some(_) { can.push("few_price: true") }
+        if r.per_wallet is .Some(_) && r.set_limit is .Some(_) { can.push("limit: true") }
+        if r.supply is .Some(_) && r.set_supply is .Some(_) { can.push("supply: true") }
+        if list && r.set_root is .Some(_) { can.push("names: true") }
+        if r.set_art is .Some(_) { can.push("art: true") }
+        if r.set_hidden is .Some(_) { can.push("hidden: true") }
+        if r.set_revealed is .Some(_) || r.reveal is .Some(_) { can.push("reveal: true") }
+        if r.royalty { can.push("royalty: true") }
+        if r.reserve is .Some(_) { can.push("reserve: true, reserve_to: true") }
+        if r.withdraw is .Some(w) { can.push("withdraw: true"); if !w.item.inputs.is_empty() { can.push("withdraw_to: true") } }
+    }
+    out.push("impl Controls for bloodmint.Yours {\n    fn can(_c: bloodmint.Yours) -> Can { Can { ${std.text.join(can, ", ")} } }\n\n")
+    let asks = ""
+    let waits = ""
+    ask(mut asks, mut waits, "owner", r.owner, false)
+    ask(mut asks, mut waits, "folder", r.folder, false)
+    if list { ask(mut asks, mut waits, "root", r.root, false) }
+    if r.royalty { asks.push("        let asked_royalty = link.get(bloodmint.ask_royalty(at))\n"); waits.push("        let .Some(royalty) = asked_royalty else { return .None }\n") }
+    out.push("    fn facts(c: bloodmint.Yours, mut link: blood3.Link, at: blood3.Address) -> Option<Facts> {\n        let sale = c.sale(mut link, at)\n        let c = bloodmint.abi.at(at)\n$asks        let held = link.balance(at)\n$waits        let (.Some(s), .Some(holds)) = (sale, held) else { return .None }\n")
+    out.push("        .Some(Facts {\n            owner${if r.owner is .Some(_) { "" } else { ": blood3.ZERO_ADDRESS" }}, open: s.open, price: s.price, list_price: s.list_price, supply: s.supply, minted: s.minted, per_wallet: s.per_wallet, revealed: s.revealed, holds,\n")
+    if r.folder is .Some(_) { out.push("            folder: .Some(folder),\n") }
+    if list { out.push("            root: .Some(root),\n") }
+    if r.royalty { out.push("            royalty: .Some(royalty),\n") }
+    // A pause on top of the switch. Opening takes both.
+    let halt = ""
+    if r.active is .Some(_) { if r.paused is .Some(p) { halt = "link.get(c.${p.call}()) == .Some(true)" } }
+    let lift = if r.set_paused is .Some(f) { "c.${f.call}(false)" } else if r.unpause is .Some(f) { "c.${f.call}()" } else { "" }
+    if !halt.is_empty() && r.owner is .Some(_) { out.push("            ${if lift.is_empty() { "wait" } else { "also" }}: if $halt { \"${if lift.is_empty() { "The contract is paused, and this page can't unpause it." } else { "It's paused as well. The first press lifts that, and the next one opens it." }}\" } else { \"\" },\n") }
+    out.push("        })\n    }\n\n")
+
+    let arms = ""
+    if r.owner is .Some(_) {
+        let (open, close) = if r.set_active is .Some(f) { ("c.${f.call}(true)", "c.${f.call}(false)") }
+            else if r.flip is .Some(f) { ("c.${f.call}()", "c.${f.call}()") }
+            else if r.active is .Some(_) { ("", "") }
+            else if r.set_paused is .Some(f) { ("c.${f.call}(false)", "c.${f.call}(true)") }
+            else if r.unpause is .Some(u) { ("c.${u.call}()", if r.pause is .Some(p) { "c.${p.call}()" } else { "" }) }
+            else { ("", "") }
+        let shut = ""
+        let first = if halt.is_empty() { "" } else if lift.is_empty() { "if $halt { .None } else " } else { "if $halt { .Some($lift) } else " }
+        if list { if r.set_list is .Some(f) { shut = "if f.open == .List { .Some(c.${f.call}(false)) } else " } }
+        if !open.is_empty() {
+            // A flip only opens what's closed.
+            arms.push("            .OpenAll => if f.open == .Everyone { .None } else $first{ .Some($open) },\n            .Close => ${if shut.is_empty() { "if f.open != .Everyone { .None } else " } else { shut }}{ .Some($close) },\n")
+        }
+        if list { if r.set_list is .Some(f) { arms.push("            .OpenList => if f.open == .Everyone { .None } else $first{ .Some(c.${f.call}(true)) },\n") } }
+        arms.push(number_arm("Prices { all, .. }", "all", r.set_price))
+        arms.push(number_arm("Limit { n }", "n", r.set_limit))
+        arms.push(number_arm("Supply { n }", "n", r.set_supply))
+        arms.push(number_arm("FewPrice { few }", "few", if list { r.set_list_price } else { gone }))
+        arms.push(plain_arm("Names { root }", "root", if list { r.set_root } else { gone }))
+        arms.push(plain_arm("Art { folder }", "folder", r.set_art))
+        arms.push(plain_arm("Hidden { file }", "file", r.set_hidden))
+        arms.push(plain_arm("Reveal", "true", r.set_revealed))
+        arms.push(plain_arm("Reveal", "", r.reveal))
+        if r.royalty { arms.push(plain_arm("Royalty { to, hundredths }", "to, hundredths", r.set_royalty)) }
+        if r.reserve is .Some(f) {
+            let person_first = f.item.inputs[0].kind() == "address"
+            let size = f.item.inputs[if person_first { 1 } else { 0 }].clone()
+            let n = if is_small(size) { "small" } else { "n" }
+            let args = if person_first { "to, $n" } else { "$n, to" }
+            arms.push(if is_small(size) { "            .Reserve { to, n } => { let .Some(small) = bloodmint.narrow(n) else { return .None }; .Some(c.${f.call}($args)) },\n" } else { "            .Reserve { to, n } => .Some(c.${f.call}($args)),\n" })
+        }
+        if r.withdraw is .Some(f) { arms.push(if f.item.inputs.is_empty() { "            .Withdraw { .. } => .Some(c.${f.call}()),\n" } else { "            .Withdraw { to } => .Some(c.${f.call}(to)),\n" }) }
+    }
+    out.push("    fn act(_c: bloodmint.Yours, mut ${if halt.is_empty() { "_link" } else { "link" }}: blood3.Link, at: blood3.Address, f: Facts, job: Job) -> Option<blood3.Write> {\n        let c = bloodmint.abi.at(at)\n        match job {\n$arms            _ => .None,\n        }\n    }\n\n")
+    let end = r.ending ?? ".json"
+    out.push("    /// What follows the number in a piece's file name. ${if r.ending is .Some(_) { "The contract showed it." } else { "Check `tokenURI` in the source: some contracts add nothing." }}\n")
+    out.push("    fn ending(_c: bloodmint.Yours) -> str { \"$end\" }\n    fn first(_c: bloodmint.Yours) -> u64 { ${r.first ?? 1} }\n}\n\n")
+    out
+}

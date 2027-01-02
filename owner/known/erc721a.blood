@@ -1,0 +1,63 @@
+/// The owner's side of an ERC721A style contract. The names are in contracts-known/erc721a.blood, under `own`.
+namespace owner
+
+fn say(at: blood3.Address, name: str, kinds: Vec<blood3.Kind>, values: Vec<blood3.Value>) -> Option<blood3.Write> {
+    if name.is_empty() { return .None }
+    let types: Vec<str> = []
+    for k in kinds { types.push(k.name()) }
+    .Some(blood3.Write { to: at, data: blood3.call_data("$name(${std.text.join(types, ",")})", kinds, values), value: uint.U256.ZERO })
+}
+fn say_flag(at: blood3.Address, name: str, v: bool) -> Option<blood3.Write> { say(at, name, [.Bool], [.Bool { v }]) }
+fn say_number(at: blood3.Address, name: str, v: uint.U256) -> Option<blood3.Write> { say(at, name, [.Uint { bits: 256 }], [.Number { v }]) }
+
+/// Paused on top of its own switch, so that opening takes both.
+fn is_halted(c: bloodmint.known.Erc721a, mut link: blood3.Link, at: blood3.Address) -> bool { !c.active.is_empty() && !c.paused.is_empty() && link.get(bloodmint.ask_flag(at, "${c.paused}()", [], [])) == .Some(true) }
+
+impl Controls for bloodmint.known.Erc721a {
+    fn can(c: bloodmint.known.Erc721a) -> Can {
+        let n = c.own
+        let open = if c.active.is_empty() { !n.set_paused.is_empty() } else { !n.set_active.is_empty() }
+        let list = c.has_list()
+        Can {
+            open, close: open, open_list: list && !n.set_list.is_empty(), price: !n.set_price.is_empty(), few_price: list && !n.set_list_price.is_empty(), limit: !n.set_limit.is_empty(),
+            names: list && !n.set_root.is_empty(), art: !n.set_art.is_empty(), hidden: !n.set_hidden.is_empty(), reveal: !n.set_revealed.is_empty(),
+            reserve: !n.reserve.is_empty(), reserve_to: !n.reserve.is_empty(), withdraw: !n.withdraw.is_empty(), withdraw_to: !n.withdraw.is_empty() && n.withdraw_to,
+        }
+    }
+
+    fn facts(c: bloodmint.known.Erc721a, mut link: blood3.Link, at: blood3.Address) -> Option<Facts> {
+        let owner = link.get(bloodmint.ask_address(at, "owner()", [], []))
+        let holds = link.balance(at)
+        let root: Option<Vec<u8>> = .None
+        if c.has_list() { root = link.get(bloodmint.ask_word(at, "${c.root}()", [], [])); if root is .None { return .None } }
+        let (.Some(s), .Some(o), .Some(h)) = (c.sale(mut link, at), owner, holds) else { return .None }
+        let halt = is_halted(c, mut link, at)
+        let stuck = halt && c.own.set_paused.is_empty()
+        .Some(Facts { wait: if stuck { "The contract is paused, and this page can't unpause it." } else { "" }, also: if halt && !stuck { "It's paused as well. The first press lifts that, and the next one opens it." } else { "" }, owner: o, open: s.open, price: s.price, list_price: s.list_price, root, supply: s.supply, minted: s.minted, per_wallet: s.per_wallet, revealed: s.revealed, holds: h })
+    }
+
+    fn act(c: bloodmint.known.Erc721a, mut link: blood3.Link, at: blood3.Address, f: Facts, job: Job) -> Option<blood3.Write> {
+        let n = c.own
+        if (job is .OpenAll || job is .OpenList && f.open != .Everyone) && is_halted(c, mut link, at) { return say_flag(at, n.set_paused, false) }
+        match job {
+            .OpenAll => if c.active.is_empty() { say_flag(at, n.set_paused, false) } else { say_flag(at, n.set_active, true) },
+            // Close whichever phase is open.
+            .Close => if f.open == .List { say_flag(at, n.set_list, false) } else if c.active.is_empty() { say_flag(at, n.set_paused, true) } else { say_flag(at, n.set_active, false) },
+            // With the public phase open as well, this would change nothing anyone sees.
+            .OpenList => if f.open == .Everyone { .None } else { say_flag(at, n.set_list, true) },
+            .Prices { all, .. } => say_number(at, n.set_price, all),
+            .FewPrice { few } => say_number(at, n.set_list_price, few),
+            .Limit { n: most } => say_number(at, n.set_limit, most),
+            .Names { root } => say(at, n.set_root, [.Fixed { size: 32 }], [.Bytes { v: root.clone() }]),
+            .Art { folder } => say(at, n.set_art, [.Text], [blood3.of_text(folder)]),
+            .Hidden { file } => say(at, n.set_hidden, [.Text], [blood3.of_text(file)]),
+            .Reveal => say_flag(at, n.set_revealed, true),
+            .Reserve { to, n: many } => if n.reserve_first { say(at, n.reserve, [.Address, .Uint { bits: 256 }], [.Address { v: to }, .Number { v: many }]) } else { say(at, n.reserve, [.Uint { bits: 256 }, .Address], [.Number { v: many }, .Address { v: to }]) },
+            .Withdraw { to } => if n.withdraw_to { say(at, n.withdraw, [.Address], [.Address { v: to }]) } else { say(at, n.withdraw, [], []) },
+            _ => .None,
+        }
+    }
+
+    fn ending(c: bloodmint.known.Erc721a) -> str { c.own.ending.clone() }
+    fn first(c: bloodmint.known.Erc721a) -> u64 { c.first ?? 1 }
+}

@@ -1,0 +1,248 @@
+/// Made from ERC721SeaDrop.json by Blood3. Don't edit it: run the command again when the contract changes.
+namespace bloodmint.known.token
+
+/// The contract at one address.
+@derive(Copy, Eq, Show)
+pub struct Contract { at: blood3.Address }
+
+pub fn at(address: blood3.Address) -> Contract { Contract { at: address } }
+
+@derive(Eq, Show)
+pub struct RoyaltyInfo {
+    royalty_address: blood3.Address,
+    royalty_bps: uint.U256,
+}
+
+fn RoyaltyInfo.into_value(s: RoyaltyInfo) -> blood3.Value {
+    .Many { v: [blood3.Value.Address { v: s.royalty_address }, blood3.Value.Number { v: s.royalty_bps }] }
+}
+
+fn RoyaltyInfo.from_value(v: blood3.Value) -> RoyaltyInfo fails { blood3.BadData } {
+    let all = blood3.as_many(v)?
+    if all.len() != 2 { fail blood3.BadData {} }
+    let royalty_address = blood3.as_address(all[0])?
+    let royalty_bps = blood3.as_u256(all[1])?
+    RoyaltyInfo { royalty_address, royalty_bps }
+}
+
+@derive(Eq, Show)
+pub struct AllowListData {
+    merkle_root: Vec<u8>,
+    public_key_ur_is: Vec<str>,
+    allow_list_uri: str,
+}
+
+fn AllowListData.into_value(s: AllowListData) -> blood3.Value {
+    .Many { v: [blood3.Value.Bytes { v: s.merkle_root.clone() }, blood3.Value.Many { v: s.public_key_ur_is.map({ x0 => blood3.of_text(x0) }) }, blood3.of_text(s.allow_list_uri)] }
+}
+
+fn AllowListData.from_value(v: blood3.Value) -> AllowListData fails { blood3.BadData } {
+    let all = blood3.as_many(v)?
+    if all.len() != 3 { fail blood3.BadData {} }
+    let merkle_root = blood3.as_bytes(all[0])?
+    let public_key_ur_is: Vec<str> = []
+    for public_key_ur_is_raw in blood3.as_many(all[1])? {
+        let public_key_ur_is_one = blood3.as_text(public_key_ur_is_raw)?
+        public_key_ur_is.push(public_key_ur_is_one)
+    }
+    let allow_list_uri = blood3.as_text(all[2])?
+    AllowListData { merkle_root, public_key_ur_is, allow_list_uri }
+}
+
+@derive(Eq, Show)
+pub struct PublicDrop {
+    mint_price: uint.U256,
+    start_time: u64,
+    end_time: u64,
+    max_total_mintable_by_wallet: u64,
+    fee_bps: u64,
+    restrict_fee_recipients: bool,
+}
+
+fn PublicDrop.into_value(s: PublicDrop) -> blood3.Value {
+    .Many { v: [blood3.Value.Number { v: s.mint_price }, blood3.of_u64(s.start_time), blood3.of_u64(s.end_time), blood3.of_u64(s.max_total_mintable_by_wallet), blood3.of_u64(s.fee_bps), blood3.Value.Bool { v: s.restrict_fee_recipients }] }
+}
+
+fn PublicDrop.from_value(v: blood3.Value) -> PublicDrop fails { blood3.BadData } {
+    let all = blood3.as_many(v)?
+    if all.len() != 6 { fail blood3.BadData {} }
+    let mint_price = blood3.as_u256(all[0])?
+    let start_time = blood3.as_u64(all[1])?
+    let end_time = blood3.as_u64(all[2])?
+    let max_total_mintable_by_wallet = blood3.as_u64(all[3])?
+    let fee_bps = blood3.as_u64(all[4])?
+    let restrict_fee_recipients = blood3.as_bool(all[5])?
+    PublicDrop { mint_price, start_time, end_time, max_total_mintable_by_wallet, fee_bps, restrict_fee_recipients }
+}
+
+/// `baseURI() view returns (string)`
+pub fn Contract.base_uri(c: Contract) -> blood3.Read<str> {
+    blood3.Read { to: c.at, data: blood3.call_data("baseURI()", [], []), answer: answer_base_uri }
+}
+
+fn take_base_uri(data: Vec<u8>) -> str fails { blood3.BadData } {
+    let all = blood3.decode([.Text], data)?
+    let out0 = blood3.as_text(all[0])?
+    out0
+}
+
+fn answer_base_uri(move data: Vec<u8>) -> Option<str> {
+    let out: Option<str> = try take_base_uri(data)
+    out
+}
+
+/// `contractURI() view returns (string)`
+pub fn Contract.contract_uri(c: Contract) -> blood3.Read<str> {
+    blood3.Read { to: c.at, data: blood3.call_data("contractURI()", [], []), answer: answer_contract_uri }
+}
+
+fn take_contract_uri(data: Vec<u8>) -> str fails { blood3.BadData } {
+    let all = blood3.decode([.Text], data)?
+    let out0 = blood3.as_text(all[0])?
+    out0
+}
+
+fn answer_contract_uri(move data: Vec<u8>) -> Option<str> {
+    let out: Option<str> = try take_contract_uri(data)
+    out
+}
+
+@derive(Eq, Show)
+pub struct GetMintStatsResult {
+    minter_num_minted: uint.U256,
+    current_total_supply: uint.U256,
+    max_supply: uint.U256,
+}
+
+/// `getMintStats(address) view returns (uint256, uint256, uint256)`
+pub fn Contract.get_mint_stats(c: Contract, minter: blood3.Address) -> blood3.Read<GetMintStatsResult> {
+    blood3.Read { to: c.at, data: blood3.call_data("getMintStats(address)", [.Address], [blood3.Value.Address { v: minter }]), answer: answer_get_mint_stats }
+}
+
+fn take_get_mint_stats(data: Vec<u8>) -> GetMintStatsResult fails { blood3.BadData } {
+    let all = blood3.decode([.Uint { bits: 256 }, .Uint { bits: 256 }, .Uint { bits: 256 }], data)?
+    let minter_num_minted = blood3.as_u256(all[0])?
+    let current_total_supply = blood3.as_u256(all[1])?
+    let max_supply = blood3.as_u256(all[2])?
+    GetMintStatsResult { minter_num_minted, current_total_supply, max_supply }
+}
+
+fn answer_get_mint_stats(move data: Vec<u8>) -> Option<GetMintStatsResult> {
+    let out: Option<GetMintStatsResult> = try take_get_mint_stats(data)
+    out
+}
+
+/// `owner() view returns (address)`
+pub fn Contract.owner(c: Contract) -> blood3.Read<blood3.Address> {
+    blood3.Read { to: c.at, data: blood3.call_data("owner()", [], []), answer: answer_owner }
+}
+
+fn take_owner(data: Vec<u8>) -> blood3.Address fails { blood3.BadData } {
+    let all = blood3.decode([.Address], data)?
+    let out0 = blood3.as_address(all[0])?
+    out0
+}
+
+fn answer_owner(move data: Vec<u8>) -> Option<blood3.Address> {
+    let out: Option<blood3.Address> = try take_owner(data)
+    out
+}
+
+/// `royaltyAddress() view returns (address)`
+pub fn Contract.royalty_address(c: Contract) -> blood3.Read<blood3.Address> {
+    blood3.Read { to: c.at, data: blood3.call_data("royaltyAddress()", [], []), answer: answer_royalty_address }
+}
+
+fn take_royalty_address(data: Vec<u8>) -> blood3.Address fails { blood3.BadData } {
+    let all = blood3.decode([.Address], data)?
+    let out0 = blood3.as_address(all[0])?
+    out0
+}
+
+fn answer_royalty_address(move data: Vec<u8>) -> Option<blood3.Address> {
+    let out: Option<blood3.Address> = try take_royalty_address(data)
+    out
+}
+
+/// `royaltyBasisPoints() view returns (uint256)`
+pub fn Contract.royalty_basis_points(c: Contract) -> blood3.Read<uint.U256> {
+    blood3.Read { to: c.at, data: blood3.call_data("royaltyBasisPoints()", [], []), answer: answer_royalty_basis_points }
+}
+
+fn take_royalty_basis_points(data: Vec<u8>) -> uint.U256 fails { blood3.BadData } {
+    let all = blood3.decode([.Uint { bits: 256 }], data)?
+    let out0 = blood3.as_u256(all[0])?
+    out0
+}
+
+fn answer_royalty_basis_points(move data: Vec<u8>) -> Option<uint.U256> {
+    let out: Option<uint.U256> = try take_royalty_basis_points(data)
+    out
+}
+
+/// `setBaseURI(string) nonpayable`
+pub fn Contract.set_base_uri(c: Contract, new_base_uri: str) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("setBaseURI(string)", [.Text], [blood3.of_text(new_base_uri)]), value: uint.U256.ZERO }
+}
+
+/// `setMaxSupply(uint256) nonpayable`
+pub fn Contract.set_max_supply(c: Contract, new_max_supply: uint.U256) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("setMaxSupply(uint256)", [.Uint { bits: 256 }], [blood3.Value.Number { v: new_max_supply }]), value: uint.U256.ZERO }
+}
+
+/// `setRoyaltyInfo((address,uint96)) nonpayable`
+pub fn Contract.set_royalty_info(c: Contract, new_info: RoyaltyInfo) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("setRoyaltyInfo((address,uint96))", [.Tuple { of: [.Address, .Uint { bits: 96 }] }], [RoyaltyInfo.into_value(new_info)]), value: uint.U256.ZERO }
+}
+
+/// `updateAllowList(address,(bytes32,string[],string)) nonpayable`
+pub fn Contract.update_allow_list(c: Contract, sea_drop_impl: blood3.Address, allow_list_data: AllowListData) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("updateAllowList(address,(bytes32,string[],string))", [.Address, .Tuple { of: [.Fixed { size: 32 }, .List { of: [.Text] }, .Text] }], [blood3.Value.Address { v: sea_drop_impl }, AllowListData.into_value(allow_list_data)]), value: uint.U256.ZERO }
+}
+
+/// `updateCreatorPayoutAddress(address,address) nonpayable`
+pub fn Contract.update_creator_payout_address(c: Contract, sea_drop_impl: blood3.Address, payout_address: blood3.Address) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("updateCreatorPayoutAddress(address,address)", [.Address, .Address], [blood3.Value.Address { v: sea_drop_impl }, blood3.Value.Address { v: payout_address }]), value: uint.U256.ZERO }
+}
+
+/// `updatePublicDrop(address,(uint80,uint48,uint48,uint16,uint16,bool)) nonpayable`
+pub fn Contract.update_public_drop(c: Contract, sea_drop_impl: blood3.Address, public_drop: PublicDrop) -> blood3.Write {
+    blood3.Write { to: c.at, data: blood3.call_data("updatePublicDrop(address,(uint80,uint48,uint48,uint16,uint16,bool))", [.Address, .Tuple { of: [.Uint { bits: 80 }, .Uint { bits: 48 }, .Uint { bits: 48 }, .Uint { bits: 16 }, .Uint { bits: 16 }, .Bool] }], [blood3.Value.Address { v: sea_drop_impl }, PublicDrop.into_value(public_drop)]), value: uint.U256.ZERO }
+}
+
+/// The contract's own errors. Get one from `reason`.
+@derive(Eq, Show)
+pub enum Reason {
+    NewMaxSupplyCannotBeLessThenTotalMinted { got: uint.U256, total_minted: uint.U256 },
+    OnlyAllowedSeaDrop,
+    OnlyOwner,
+    RoyaltyAddressCannotBeZeroAddress,
+}
+
+fn take_reason(data: Vec<u8>) -> Reason fails { blood3.BadData } {
+    if data.len() < 4 { fail blood3.BadData {} }
+    let code = data[0..4].to_vec()
+    let rest = data[4..data.len()].to_vec()
+    if code == blood3.selector("NewMaxSupplyCannotBeLessThenTotalMinted(uint256,uint256)") {
+        let all = blood3.decode([.Uint { bits: 256 }, .Uint { bits: 256 }], rest)?
+        let got = blood3.as_u256(all[0])?
+        let total_minted = blood3.as_u256(all[1])?
+        return .NewMaxSupplyCannotBeLessThenTotalMinted { got, total_minted }
+    }
+    if code == blood3.selector("OnlyAllowedSeaDrop()") {
+        return .OnlyAllowedSeaDrop
+    }
+    if code == blood3.selector("OnlyOwner()") {
+        return .OnlyOwner
+    }
+    if code == blood3.selector("RoyaltyAddressCannotBeZeroAddress()") {
+        return .RoyaltyAddressCannotBeZeroAddress
+    }
+    fail blood3.BadData {}
+}
+
+/// Which of the contract's errors `data` is, if it's one of them.
+pub fn reason(data: Vec<u8>) -> Option<Reason> {
+    let out: Option<Reason> = try take_reason(data)
+    out
+}

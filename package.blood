@@ -1,7 +1,7 @@
 /// An NFT mint page. The page runs in the browser as WebAssembly; `bloodmint.main` builds the site.
 Package {
     name: "bloodmint"
-    version: "0.7.1"
+    version: "0.8.0"
     entry: "bloodmint.main"
     ffi: Ffi { symbols: ["blood3_open", "blood3_step", "blood3_read"] }
     deps: [

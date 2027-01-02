@@ -1,0 +1,151 @@
+namespace bloodmint
+
+// The numbers here were worked out with Foundry's `cast`.
+
+const ANN: str = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
+const BEN: str = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
+const TOKEN: str = "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9"
+
+fn who(s: str) -> blood3.Address { blood3.Address.parse(s) ?? blood3.ZERO_ADDRESS }
+/// The hash of a call's hex, so long ones fit on a line.
+fn print_of(data: Option<Vec<u8>>) -> str { let h = std.crypto.sha256(std.bytes.of_str("${blood3.hex(data ?? [])}\n")); std.enc.hex_str(h) }
+fn terms() -> known.Terms { known.Terms { price: "0.005", limit: 3, opens: 1000, closes: 2000, until: 500, fee: 250, restricted: true } }
+
+test "lists are hashed the way each contract checks them" {
+    let .Ok(sea) = known.SeaDrop { list: .Some(terms()) }.read_list("$ANN\n$BEN\n") else { fail std.NotFound {} }
+    assert blood3.hex(sea.root()) == "0xa962aee4980e405ac601fefa7bd6730224923a4e1337cf5ef44d2a097abd91d6"
+    let .Ok(packed) = known.hashlips().read_list("$ANN\n$BEN\n") else { fail std.NotFound {} }
+    assert blood3.hex(packed.root()) == "0x343750465941b29921f50a28e0e43050e5e1c2611a3ea8d7fe1001090d5e1436"
+    let .Ok(plain) = blood3.Allowlist.parse("$ANN\n$BEN\n$TOKEN") else { fail std.NotFound {} }
+    let .Ok(same) = list_for("$ANN\n$BEN\n$TOKEN", .Twice) else { fail std.NotFound {} }
+    assert same.root() == plain.root()
+    assert known.hashlips().read_list("$ANN\nnope") is .Err(2)
+    let .Ok(none) = list_for("# nobody", .Packed) else { fail std.NotFound {} }
+    assert !has_root(none.root().to_vec())
+}
+
+test "the connections send what cast would" {
+    let l = blood3.Link.new(drop().chain)
+    let s = Sale { open: .List, price: .Some(uint.U256.from_u64(7)), list_price: .Some(uint.U256.from_u64(5)) }
+    let .Ok(list) = known.hashlips().read_list("$ANN\n$BEN\n") else { fail std.NotFound {} }
+    let .Ok(w) = known.hashlips().mint(mut l, who(TOKEN), s, who(ANN), 2, list.proof(who(ANN)) ?? []) else { fail std.NotFound {} }
+    assert print_of(w.data) == "9744245ad11f0a04b5c016ede157dc8c5ef2ceb714d3be3f8126e082b81e3403" && w.value == uint.U256.from_u64(10)
+    let .Some(p) = terms().params() else { fail std.NotFound {} }
+    let .Ok(sea) = known.SeaDrop { list: .Some(terms()) }.read_list("$ANN\n$BEN\n") else { fail std.NotFound {} }
+    let at = known.SeaDrop {}.at()
+    assert print_of(at.mint_public(who(TOKEN), who(BEN), blood3.ZERO_ADDRESS, uint.U256.from_u64(3)).data) == "b0d0c427e7cfd4f02867dd37b7f0227acc46d235f1f4cd584b8e000b2cd1d54e"
+    assert print_of(at.mint_allow_list(who(TOKEN), who(BEN), blood3.ZERO_ADDRESS, uint.U256.from_u64(2), p, sea.proof(who(ANN)) ?? []).data) == "95bacacdc271d725f45c416a9849b2f00aa01b272583512fdd1603acb4cb6b8d"
+}
+
+test "the page never mints at a price it isn't sure of" {
+    let l = blood3.Link.new(drop().chain)
+    let s = Sale { open: .Everyone }
+    assert known.Erc721a {}.mint(mut l, who(TOKEN), s, who(ANN), 1, []) is .Err(_)
+    assert known.Ours {}.mint(mut l, who(TOKEN), s, who(ANN), 1, []) is .Err(_)
+    assert known.SeaDrop {}.mint(mut l, who(TOKEN), s, who(ANN), 1, []) is .Err(_)
+    s.price = .Some(uint.U256.MAX)
+    assert known.Erc721a {}.mint(mut l, who(TOKEN), s, who(ANN), 2, []) is .Err(_) && known.Ours {}.mint(mut l, who(TOKEN), s, who(ANN), 2, []) is .Err(_)
+    assert known.Erc721a { price: "" }.unfinished().len() == 1 && known.Erc721a { price: "", free: true }.unfinished().is_empty() && known.Erc721a { free: true }.unfinished().len() == 1
+    assert known.hashlips().unfinished().is_empty() && known.Erc721a { list_mint: "allowlistMint" }.unfinished().len() == 1
+    let bad = terms()
+    bad.price = "0,005"
+    assert known.SeaDrop { list: .Some(move bad) }.unfinished().len() == 1 && known.SeaDrop { fee_to: "0x12" }.unfinished().len() == 1
+}
+
+test "a drop's fee never goes to an address nobody named" {
+    let at = who(TOKEN)
+    let zero = blood3.ZERO_ADDRESS
+    fee_is(known.SeaDrop {}, [who(ANN)], zero, 500, true, .Some(who(ANN)))
+    fee_is(known.SeaDrop {}, [who(ANN), who(BEN)], zero, 500, true, .None)
+    fee_is(known.SeaDrop {}, [], zero, 500, false, .None)
+    fee_is(known.SeaDrop {}, [], zero, 0, true, .None)
+    fee_is(known.SeaDrop {}, [], who(BEN), 0, false, .Some(who(BEN)))
+    fee_is(known.SeaDrop {}, [], zero, 0, false, .Some(at))
+    fee_is(known.SeaDrop { fee_to: BEN.clone() }, [who(ANN)], zero, 500, true, .None)
+    fee_is(known.SeaDrop { fee_to: BEN.clone() }, [who(ANN)], zero, 500, false, .Some(who(BEN)))
+}
+
+fn fee_is(c: known.SeaDrop, allowed: Vec<blood3.Address>, payout: blood3.Address, fee: u64, restricted: bool, want: Option<blood3.Address>) {
+    let got = known.fee_address(c, allowed, payout, who(TOKEN), fee, restricted)
+    let to: Option<blood3.Address> = if got is .Ok(a) { .Some(a) } else { .None }
+    assert to == want
+}
+
+test "times and numbers read well" {
+    assert moment(1_800_000_000) == "Jan 15, 8:00 UTC" && moment(1_772_323_200) == "Mar 1, 0:00 UTC" && moment(1_835_478_300) == "Feb 29, 23:05 UTC"
+    assert moment(0).is_empty() && moment(std.u64.MAX).is_empty() && moment(1) == "Jan 1, 0:00 UTC"
+    assert newest_of(uint.U256.ZERO, 1) is .None && newest_of(uint.U256.from_u64(5), 0) == .Some(uint.U256.from_u64(4)) && newest_of(uint.U256.MAX, 1) is .Some(_)
+    assert limited(uint.U256.MAX) is .None && limited(uint.U256.ZERO) is .None && limited(uint.U256.from_u64(9)) is .Some(_)
+    assert narrow(uint.U256.from_u64(std.u64.MAX)) == .Some(std.u64.MAX) && narrow(uint.U256.MAX) is .None
+}
+
+/// A page that asks one connection everything, and gets made-up answers.
+struct Probe { which: u64, seed: u64, asked: u64, minted: bool }
+
+fn Probe.ask<C: Connection>(mut p: Probe, mut link: blood3.Link, c: C) {
+    let at = who(TOKEN)
+    let _ = c.minted_by(mut link, at, who(ANN))
+    let _ = link.get(c.owner_of(at, uint.U256.from_u64(1)))
+    let .Some(s) = c.sale(mut link, at) else { return }
+    let _ = html"${count_row(s)}${phases(s)}${limit_row(s)}${latest(mut link, s)}${live(mut link, s)}"
+    for n in [1u64, 3, std.u64.MAX] {
+        let .Ok(w) = c.mint(mut link, at, s, who(ANN), n, []) else { continue }
+        p.minted = true
+        // Whatever it was told, the value is the shown price times the number of pieces.
+        let each = (if s.open == .List { s.list_price } else { s.price }) ?? uint.U256.MAX
+        assert w.value == (total(each, n) ?? uint.U256.ZERO) && total(each, n) is .Some(_)
+    }
+}
+
+impl blood3.Page for Probe {
+    fn view(mut p: Probe, mut link: blood3.Link) -> html.Html {
+        match p.which { 0 => p.ask(mut link, known.Ours {}), 1 => p.ask(mut link, known.hashlips()), 2 => p.ask(mut link, known.Erc721a {}), _ => p.ask(mut link, known.SeaDrop { list: .Some(terms()) }) }
+        html"<p></p>"
+    }
+    fn on(mut _p: Probe, mut _link: blood3.Link, _e: blood3.Event) {}
+    fn pretend(mut p: Probe, _link: blood3.Link, call: blood3.Call) -> Option<str> {
+        p.asked += 1
+        let h = std.crypto.sha256(std.bytes.of_str("${p.seed} ${p.asked} ${call.params}"))
+        if h[0] % 16 == 0 { return .Some(["null", "7", "{}", "\"\"", "\"0x\"", "\"0xzz\"", "\"é\"", "[[]]"][(h[1] % 8).to_u64()].clone()) }
+        // Words that are often small, sometimes huge, and not always the right number of them.
+        let out: Vec<u8> = []
+        for i in 0..(h[2] % 12).to_u64() {
+            let big = h[i + 3] % 4 == 0
+            for k in 0..32u64 { out.push(if big { h[(k + i) % 32] } else if k == 31 { h[i + 15] % 3 } else if k == 30 && h[i + 9] % 2 == 0 { h[i + 16] } else { 0 }) }
+        }
+        .Some("\"${blood3.hex(out)}\"")
+    }
+}
+
+test "made-up answers never stop a connection or change the price" (seed: u64) {
+    for which in 0..4u64 {
+        let s = blood3.stage(Probe { which, seed, asked: 0, minted: false }, drop().chain)
+        for _ in 0..3u64 { s.wait() }
+        assert !s.html().is_empty()
+    }
+}
+
+test "an allowlist that's still open isn't called over" {
+    let s = Sale { open: .Everyone, price: .Some(uint.U256.from_u64(20)), list_price: .Some(uint.U256.from_u64(5)) }
+    assert phases(s).as_str().contains("Over")
+    s.list_open = true
+    assert !phases(s).as_str().contains("Over") && phases(s).as_str().contains("Also open")
+}
+
+test "odd gallery files never stop the page" (seed: u64) {
+    let good = "{\"name\":\"T\",\"image\":\"ipfs://c/{id}.png\",\"first\":1,\"traits\":[{\"name\":\"Hat\",\"values\":[\"Red\",\"Blue\"]}],\"names\":{\"2\":\"Odd\"},\"tokens\":[[2,0],[1,1],[2,0]]}"
+    let odd = ["7", "null", "{}", "[]", "\"x\"", "true", "-1", "1e99", "[[]]", "[7]", "9223372036854775807"]
+    for part in ["\"T\"", "\"ipfs://c/{id}.png\"", "\"first\":1", "[\"Red\",\"Blue\"]", "{\"2\":\"Odd\"}", "[[2,0],[1,1],[2,0]]", "[{\"name\":\"Hat\",\"values\":[\"Red\",\"Blue\"]}]", "[2,0]", "1,1"] {
+        for o in odd {
+            let text = good.replace(part, if part == "\"first\":1" { "\"first\":$o" } else { o.clone() })
+            let look = Browse.new()
+            if read_book(text) is .Some(b) { for _ in b.traits { look.picks.push(0) }; look.order = .Rarity; look.book = .Some(b); assert look.fits().len() > 0 }
+        }
+    }
+    let cut = good[0..good.floor_char_boundary(seed % good.len())].clone()
+    assert read_book(cut) is .None
+}
+
+test "a link in a piece's metadata is never code" {
+    for bad in ["javascript:alert(1)", " \tjava\nscript:alert(1)", "\u{1}javascript:alert(1)", "data:text/html,x", "vbscript:x", "blob:x"] { assert html"<a href='$bad'></a>".as_str().contains("about:invalid") }
+}

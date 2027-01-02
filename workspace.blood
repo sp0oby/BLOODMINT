@@ -1,8 +1,7 @@
 Workspace {
-    members: [".", "owner", "blood3/*"]
+    members: [".", "owner", "connect", "blood3/*"]
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] },
-        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] },
         Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] },
     ]
     toolchain: "0.0.30"

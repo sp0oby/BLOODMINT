@@ -1,0 +1,13 @@
+/// The command that connects the page to your own contract. It runs on your computer, and nothing from it ends up on the page.
+Package {
+    name: "connect"
+    entry: "connect.main"
+    deps: [
+        Dep { name: "blood3" },
+        Dep { name: "blood3.kit", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },
+        Dep { name: "bloodmint", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
+        Dep { name: "uint", source: .Blood },
+    ]
+}

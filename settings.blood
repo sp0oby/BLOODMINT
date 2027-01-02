@@ -29,14 +29,14 @@ pub struct Drop {
 
 pub fn Drop.is_demo(d: Drop) -> bool { d.contract == "demo" }
 
-/// The contract, ready to be asked things.
-pub fn Drop.nft(d: Drop) -> nft.Contract { nft.at(blood3.Address.parse(d.contract) ?? blood3.ZERO_ADDRESS) }
+/// Where the contract is. Zero for a demo.
+pub fn Drop.at(d: Drop) -> blood3.Address { blood3.Address.parse(d.contract) ?? blood3.ZERO_ADDRESS }
 
 /// Where a link goes, or `None` if there's nothing to point at yet.
 pub fn Drop.link_target(d: Drop, l: Link) -> Option<str> {
     if l.to != "contract" { return .Some(l.to.clone()) }
     if d.is_demo() || d.chain.explorer.is_empty() { return .None }
-    .Some(d.chain.address_page(d.nft().at))
+    .Some(d.chain.address_page(d.at()))
 }
 
 fn is_color(s: str) -> bool { s.len() == 7 && s.starts_with("#") && blood3.unhex("0x${s[1..7]}") is .Some(_) }

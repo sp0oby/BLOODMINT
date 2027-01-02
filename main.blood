@@ -10,7 +10,7 @@ BloodMint: an NFT mint page in Blood
 """
 
 pub fn allowlist() -> blood3.Allowlist needs { std.sys.Fs } fails { blood3.kit.Problem } {
-    match blood3.Allowlist.parse(blood3.kit.read_text("allowlist.txt")?) {
+    match ask_list(blood3.kit.read_text("allowlist.txt")?) {
         .Ok(list) => list,
         .Err(line) => fail blood3.kit.Problem { msg: "allowlist.txt line $line isn't an address" },
     }
@@ -19,9 +19,16 @@ pub fn allowlist() -> blood3.Allowlist needs { std.sys.Fs } fails { blood3.kit.P
 fn check(d: Drop) needs { std.sys.Fs, std.sys.Stdio } fails { blood3.kit.Problem } {
     if d.problem() is .Some(why) { fail blood3.kit.Problem { msg: "drop.blood: $why" } }
     let list = allowlist()?
-    let where = if d.is_demo() { "demo, no real chain" } else { "${d.nft().at} on ${d.chain.name} (${d.chain.id})" }
+    let todo: Vec<str> = if d.is_demo() { [] } else { yours().unfinished() }
+    let where = if d.is_demo() { "demo, no real chain" } else { "${d.at()} on ${d.chain.name} (${d.chain.id})" }
     std.sys.Stdio.eprintln("${d.name}\n  contract   $where\n  allowlist  ${list.members.len()} addresses\n  root       ${blood3.hex(list.root())}")
     if !d.is_demo() && d.chain.rpc.contains("publicnode.com") { std.sys.Stdio.eprintln("  warning    that RPC is public and rate limited: use your own for a real mint") }
+    for t in todo { std.sys.Stdio.eprintln("  unfinished contract.blood: $t") }
+}
+
+/// Nobody should upload a page that can't mint. `serve` still shows it.
+fn finished(d: Drop) fails { blood3.kit.Problem } {
+    if !d.is_demo() && !yours().unfinished().is_empty() { fail blood3.kit.Problem { msg: "contract.blood isn't finished, so there's nothing to upload yet. `blood run -- serve` shows it on this computer" } }
 }
 
 fn build(d: Drop) needs { std.sys.Fs, std.sys.Process } fails { blood3.kit.Problem } {
@@ -66,6 +73,7 @@ pub fn main() -> u8 {
         if verb != "check" && verb != "build" && verb != "serve" { std.sys.Stdio.eprintln(USAGE); return 2 }
         try {
             check(drop())?
+            if verb == "build" { finished(drop())? }
             if verb != "check" {
                 build(drop())?
                 std.sys.Stdio.eprintln("  built      dist/")

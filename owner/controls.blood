@@ -1,0 +1,112 @@
+/// What the owner page can ask a contract, and tell it to do. A connection says which of these it has, and the rest hides.
+namespace owner
+
+/// What the contract says now. `None` means it has no such thing.
+@derive(Eq, Show)
+pub struct Facts {
+    owner: blood3.Address,
+    open: bloodmint.Open,
+    price: Option<uint.U256> = .None,
+    list_price: Option<uint.U256> = .None,
+    /// The allowlist's Merkle root.
+    root: Option<Vec<u8>> = .None,
+    supply: Option<uint.U256> = .None,
+    minted: Option<uint.U256> = .None,
+    per_wallet: Option<uint.U256> = .None,
+    /// The folder the art is in, or empty while it isn't set. `None` if the contract doesn't say.
+    folder: Option<str> = .None,
+    /// For a contract with its own switch for the reveal.
+    revealed: Option<bool> = .None,
+    /// The address of the pieces' files can't change anymore.
+    locked: bool = false,
+    /// Where the pieces' files are, if that's certain. Only the lock asks.
+    pieces: str = "",
+    /// In hundredths of a percent, and who gets it.
+    royalty: Option<(uint.U256, blood3.Address)> = .None,
+    /// Where sales pay out to, for a contract that never holds money itself.
+    payout: Option<blood3.Address> = .None,
+    /// What the contract holds.
+    holds: uint.U256,
+    /// Why it can't be opened yet, in plain words, or empty.
+    wait: str = "",
+    /// Something to know before pressing open, or empty.
+    also: str = "",
+}
+
+/// What the contract can do. Everything is off until a connection turns it on.
+@derive(Copy, Eq, Show)
+pub struct Can {
+    /// The owner page can put a new one on the chain.
+    deploy: bool = false,
+    open: bool = false,
+    close: bool = false,
+    open_list: bool = false,
+    price: bool = false,
+    /// `Prices` sets both prices at once. `few_price` is for a contract with a separate function for the allowlist's.
+    list_price: bool = false,
+    few_price: bool = false,
+    limit: bool = false,
+    supply: bool = false,
+    names: bool = false,
+    art: bool = false,
+    hidden: bool = false,
+    reveal: bool = false,
+    lock: bool = false,
+    royalty: bool = false,
+    reserve: bool = false,
+    /// `reserve` can send to someone else. Without it, the pieces go to the wallet that presses.
+    reserve_to: bool = false,
+    withdraw: bool = false,
+    /// `withdraw` can send to any address. Without it, the contract decides.
+    withdraw_to: bool = false,
+    payout: bool = false,
+}
+
+/// One press of a button, with what was typed.
+@derive(Eq, Show)
+pub enum Job {
+    Close, OpenList, OpenAll,
+    /// `few` is the allowlist's price, for contracts that have one.
+    Prices { all: uint.U256, few: uint.U256 },
+    FewPrice { few: uint.U256 },
+    Limit { n: uint.U256 },
+    Supply { n: uint.U256 },
+    Names { root: Vec<u8> },
+    /// The folder the metadata is in, with `/` at the end.
+    Art { folder: str },
+    /// One file for every piece until the reveal.
+    Hidden { file: str },
+    Reveal, Lock,
+    Royalty { to: blood3.Address, hundredths: uint.U256 },
+    Reserve { to: blood3.Address, n: uint.U256 },
+    Withdraw { to: blood3.Address },
+    Payout { to: blood3.Address },
+}
+
+/// How the owner page talks to a contract.
+pub trait Controls {
+    fn can(c: Self) -> Can
+    /// `None` until the contract has answered.
+    fn facts(c: Self, mut link: blood3.Link, at: blood3.Address) -> Option<Facts>
+    /// The transaction for a job. `None` if this contract can't do it, or not now.
+    fn act(c: Self, mut link: blood3.Link, at: blood3.Address, f: Facts, job: Job) -> Option<blood3.Write>
+    /// The contract's own error in plain words.
+    fn refusal(_c: Self, _data: Vec<u8>) -> Option<str> { .None }
+    /// The name of a piece's file in the folder is its number and this.
+    fn ending(_c: Self) -> str { ".json" }
+    /// The highest royalty the contract takes, in hundredths of a percent.
+    fn most_royalty(_c: Self) -> u64 { 10_000 }
+    /// The number of the first piece.
+    fn first(_c: Self) -> u64 { 1 }
+}
+
+// The contract in contract.blood. One that this page just deployed is always the sample contract.
+
+fn is_ours() -> bool { bloodmint.drop().is_demo() }
+fn can() -> Can { if is_ours() { bloodmint.known.Ours {}.can() } else { bloodmint.yours().can() } }
+fn facts(mut link: blood3.Link, at: blood3.Address) -> Option<Facts> { if is_ours() { bloodmint.known.Ours {}.facts(mut link, at) } else { bloodmint.yours().facts(mut link, at) } }
+fn act_on(mut link: blood3.Link, at: blood3.Address, f: Facts, job: Job) -> Option<blood3.Write> { if is_ours() { bloodmint.known.Ours {}.act(mut link, at, f, job) } else { bloodmint.yours().act(mut link, at, f, job) } }
+fn refusal(data: Vec<u8>) -> Option<str> { if is_ours() { bloodmint.known.Ours {}.refusal(data) } else { bloodmint.yours().refusal(data) } }
+fn ending() -> str { if is_ours() { bloodmint.known.Ours {}.ending() } else { bloodmint.yours().ending() } }
+fn first() -> u64 { if is_ours() { bloodmint.known.Ours {}.first() } else { bloodmint.yours().first() } }
+fn most_royalty() -> u64 { if is_ours() { bloodmint.known.Ours {}.most_royalty() } else { bloodmint.yours().most_royalty() } }

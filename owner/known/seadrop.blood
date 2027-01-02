@@ -1,0 +1,86 @@
+/// The owner's side of an OpenSea drop. SeaDrop opens and closes by the clock, so "open" and "close" here move those times.
+namespace owner
+
+/// A public phase this page opens stays open for ten years, or until you close it.
+const LONG: u64 = 315_360_000
+
+fn token_at(at: blood3.Address) -> bloodmint.known.token.Contract { bloodmint.known.token.at(at) }
+
+impl Controls for bloodmint.known.SeaDrop {
+    fn can(c: bloodmint.known.SeaDrop) -> Can {
+        Can { open: true, close: true, price: true, limit: true, supply: true, names: c.list is .Some(_), art: true, hidden: true, royalty: true, payout: true }
+    }
+
+    fn facts(c: bloodmint.known.SeaDrop, mut link: blood3.Link, at: blood3.Address) -> Option<Facts> {
+        let t = token_at(at)
+        let sale = c.sale(mut link, at)
+        let owner = link.get(t.owner())
+        let base = link.get(t.base_uri())
+        let royalty = link.get(t.royalty_basis_points())
+        let royalty_to = link.get(t.royalty_address())
+        let root = link.get(c.at().get_allow_list_merkle_root(at))
+        let payout = link.get(c.at().get_creator_payout_address(at))
+        let drop = link.get(c.at().get_public_drop(at))
+        let holds = link.balance(at)
+        let (.Some(s), .Some(o), .Some(b), .Some(y), .Some(yt), .Some(r)) = (sale, owner, base, royalty, royalty_to, root) else { return .None }
+        let (.Some(p), .Some(d), .Some(h), .Some(m)) = (payout, drop, holds, s.minted) else { return .None }
+        let wait = if s.supply is .None { "Set how many pieces there are first." } else if d.max_total_mintable_by_wallet == 0 { "Set how many one wallet can mint first." } else if p == blood3.ZERO_ADDRESS && !d.mint_price.is_zero() { "Say where the money goes first." } else { "" }
+        .Some(Facts {
+            owner: o, open: s.open, price: .Some(d.mint_price), list_price: s.list_price, root: if c.list is .Some(_) { .Some(r) } else { .None },
+            supply: s.supply, minted: .Some(m), per_wallet: .Some(uint.U256.from_u64(d.max_total_mintable_by_wallet)),
+            // Without a slash at the end, it's the one file every piece shows until the reveal.
+            folder: .Some(if b.ends_with("/") { b.clone() } else { "" }), royalty: .Some((y, yt)), payout: .Some(p), holds: h, wait,
+        })
+    }
+
+    fn act(c: bloodmint.known.SeaDrop, mut link: blood3.Link, at: blood3.Address, f: Facts, job: Job) -> Option<blood3.Write> {
+        let t = token_at(at)
+        let sea = blood3.Address.parse(c.sea) ?? blood3.ZERO_ADDRESS
+        let .Some(d) = link.get(c.at().get_public_drop(at)) else { return .None }
+        let next = bloodmint.known.token.PublicDrop { mint_price: d.mint_price, start_time: d.start_time, end_time: d.end_time, max_total_mintable_by_wallet: d.max_total_mintable_by_wallet, fee_bps: d.fee_bps, restrict_fee_recipients: d.restrict_fee_recipients }
+        let now = link.time()
+        match job {
+            .OpenAll => {
+                if now == 0 || !f.wait.is_empty() { return .None }
+                // A minute back, in case this computer's clock is ahead of the chain's.
+                next.start_time = now - std.num.min(now, 60)
+                if d.end_time <= now { next.end_time = now + LONG }
+                .Some(t.update_public_drop(sea, next))
+            },
+            .Close => {
+                if now == 0 || f.open != .Everyone { return .None }
+                next.end_time = now - std.num.min(now, 60)
+                if next.start_time > next.end_time { next.start_time = next.end_time }
+                .Some(t.update_public_drop(sea, next))
+            },
+            .Prices { all, .. } => { next.mint_price = all; .Some(t.update_public_drop(sea, next)) },
+            .Limit { n } => {
+                // SeaDrop keeps this in 16 bits, and zero would close the drop.
+                if n.is_zero() || n.bit_len() > 16 { return .None }
+                next.max_total_mintable_by_wallet = n.to_u64_saturating()
+                .Some(t.update_public_drop(sea, next))
+            },
+            .Supply { n } => if n.is_zero() || n.bit_len() > 63 { .None } else { .Some(t.set_max_supply(n)) },
+            // The list itself goes out with the mint page, so there's no address for it here.
+            .Names { root } => .Some(t.update_allow_list(sea, bloodmint.known.token.AllowListData { merkle_root: root.clone(), public_key_ur_is: [], allow_list_uri: "" })),
+            .Art { folder } => .Some(t.set_base_uri(folder)),
+            .Hidden { file } => if file.ends_with("/") { .None } else { .Some(t.set_base_uri(file)) },
+            .Royalty { to, hundredths } => if to == blood3.ZERO_ADDRESS { .None } else { .Some(t.set_royalty_info(bloodmint.known.token.RoyaltyInfo { royalty_address: to, royalty_bps: hundredths })) },
+            .Payout { to } => if to == blood3.ZERO_ADDRESS { .None } else { .Some(t.update_creator_payout_address(sea, to)) },
+            _ => .None,
+        }
+    }
+
+    fn refusal(_c: bloodmint.known.SeaDrop, data: Vec<u8>) -> Option<str> {
+        let .Some(r) = bloodmint.known.token.reason(data.clone()) else { return .None }
+        .Some(match r {
+            .OnlyOwner => "This wallet isn't the owner.",
+            .OnlyAllowedSeaDrop => "This token doesn't use the SeaDrop contract in contract.blood.",
+            .NewMaxSupplyCannotBeLessThenTotalMinted { .. } => "More pieces than that are already minted.",
+            .RoyaltyAddressCannotBeZeroAddress => "The royalty needs an address.",
+        })
+    }
+
+    /// ERC721SeaDrop adds nothing after the number.
+    fn ending(_c: bloodmint.known.SeaDrop) -> str { "" }
+}

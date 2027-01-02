@@ -1,0 +1,167 @@
+/// An OpenSea drop: an ERC721SeaDrop token, minted through OpenSea's SeaDrop contract.
+///
+/// The public phase needs nothing but the token's address in drop.blood. Price, times, limit and fee all come from the chain.
+/// The allowlist works if you made it yourself from allowlist.txt: fill in `list`, and the owner page puts its root on the
+/// chain. A list you made on OpenSea's site lives on their servers, so those people mint there. Token-gated and signed mints
+/// aren't here either. This is SeaDrop 1.0, which nearly every drop uses. The functions in seadrop/ are made from its source.
+namespace bloodmint.known
+
+pub struct SeaDrop {
+    /// The SeaDrop contract. This is its address on every chain OpenSea supports.
+    sea: str = "0x00005EA00Ac477B1030CE78506496e8C2dE24bf5",
+    /// Who gets the drop's fee. Empty takes the one your drop allows. If it allows several, or doesn't say, write one.
+    fee_to: str = "",
+    list: Option<Terms> = .None,
+}
+
+/// What everyone in allowlist.txt gets. All of it goes into the list's root, so a change here needs a new root on the chain.
+pub struct Terms {
+    /// For one piece, such as "0.005".
+    price: str,
+    /// The most one wallet can mint, counting what it minted before.
+    limit: u64,
+    /// In seconds since 1970. `date -d "2027-03-01 18:00 UTC" +%s` prints one.
+    opens: u64,
+    closes: u64,
+    /// SeaDrop wants a number for each phase, and 0 is the public one.
+    stage: u64 = 1,
+    /// The phase stops when this many pieces are out.
+    until: u64 = std.u64.MAX,
+    /// The fee in hundredths of a percent, and whether only allowed addresses can get it.
+    fee: u64 = 0,
+    restricted: bool = false,
+}
+
+pub fn SeaDrop.at(c: SeaDrop) -> sea.Contract { sea.at(blood3.Address.parse(c.sea) ?? blood3.ZERO_ADDRESS) }
+
+/// The terms the way SeaDrop hashes them. `None` if the price isn't a number.
+pub fn Terms.params(t: Terms) -> Option<sea.MintParams> {
+    let .Some(price) = blood3.parse_ether(t.price) else { return .None }
+    .Some(sea.MintParams {
+        mint_price: price, max_total_mintable_by_wallet: uint.U256.from_u64(t.limit), start_time: uint.U256.from_u64(t.opens), end_time: uint.U256.from_u64(t.closes),
+        drop_stage_index: uint.U256.from_u64(t.stage), max_token_supply_for_stage: uint.U256.from_u64(t.until), fee_bps: uint.U256.from_u64(t.fee), restrict_fee_recipients: t.restricted,
+    })
+}
+
+/// `keccak256(abi.encode(minter, mintParams))`
+fn term_leaf(who: blood3.Address, p: sea.MintParams) -> [u8; 32] {
+    let n: blood3.Kind = .Uint { bits: 256 }
+    let all: Option<Vec<u8>> = try blood3.encode([.Address, n.clone(), n.clone(), n.clone(), n.clone(), n.clone(), n.clone(), n, .Bool], [
+        .Address { v: who }, .Number { v: p.mint_price }, .Number { v: p.max_total_mintable_by_wallet }, .Number { v: p.start_time }, .Number { v: p.end_time },
+        .Number { v: p.drop_stage_index }, .Number { v: p.max_token_supply_for_stage }, .Number { v: p.fee_bps }, .Bool { v: p.restrict_fee_recipients },
+    ])
+    std.crypto.keccak256(all ?? [])
+}
+
+/// Where the fee goes, or why the page can't tell. It never picks an address the drop didn't name while there's money in it.
+fn fee_address(c: SeaDrop, allowed: Vec<blood3.Address>, payout: blood3.Address, at: blood3.Address, fee: u64, restricted: bool) -> Result<blood3.Address, str> {
+    if !c.fee_to.is_empty() {
+        let .Some(to) = blood3.Address.parse(c.fee_to) else { return .Err("The fee address in contract.blood isn't an address.") }
+        let known_one = !restricted
+        for a in allowed { if a == to { known_one = true } }
+        return if known_one { .Ok(to) } else { .Err("This drop doesn't allow the fee address in contract.blood.") }
+    }
+    if allowed.len() == 1 || allowed.len() > 1 && fee == 0 { return .Ok(allowed[0]) }
+    if allowed.len() > 1 { return .Err("This drop allows several fee addresses. Write the right one in contract.blood.") }
+    if restricted { return .Err("This drop only pays fees to addresses its creator allows, and there are none yet.") }
+    if fee > 0 { return .Err("This drop takes a fee and doesn't say who gets it. Write the address in contract.blood.") }
+    // SeaDrop wants an address here even when nothing is sent to it.
+    .Ok(if payout == blood3.ZERO_ADDRESS { at } else { payout })
+}
+
+impl bloodmint.Connection for SeaDrop {
+    fn sale(c: SeaDrop, mut link: blood3.Link, at: blood3.Address) -> Option<bloodmint.Sale> {
+        let drop = link.get(c.at().get_public_drop(at))
+        let stats = link.get(token.at(at).get_mint_stats(blood3.ZERO_ADDRESS))
+        let root = link.get(c.at().get_allow_list_merkle_root(at))
+        let allowed = link.get(c.at().get_allowed_fee_recipients(at))
+        let payout = link.get(c.at().get_creator_payout_address(at))
+        let now = link.time()
+        let (.Some(d), .Some(m), .Some(r), .Some(_), .Some(_)) = (drop, stats, root, allowed, payout) else { return .None }
+        if now == 0 { return .None }
+        let set = d.end_time > 0 && d.max_total_mintable_by_wallet > 0
+        let all: bloodmint.Open = if !set || now < d.start_time { .Nobody } else if now > d.end_time { .Over } else { .Everyone }
+        let soon = if set && now < d.start_time { d.start_time } else { 0 }
+        let out = bloodmint.Sale {
+            open: all, price: if set { .Some(d.mint_price) } else { .None }, supply: bloodmint.limited(m.max_supply), minted: .Some(m.current_total_supply),
+            per_wallet: if set { .Some(uint.U256.from_u64(d.max_total_mintable_by_wallet)) } else { .None }, newest: bloodmint.newest_of(m.current_total_supply, 1), opens: soon,
+        }
+        if c.list is .Some(t) { if t.params() is .Some(p) { if bloodmint.has_root(r) {
+            out.list_price = .Some(p.mint_price)
+            let full = m.current_total_supply >= p.max_token_supply_for_stage
+            out.list_over = now > t.closes || full
+            out.list_open = now >= t.opens && !out.list_over
+            if all != .Everyone {
+                if now < t.opens { out.open = .Nobody; if soon == 0 || t.opens < soon { out.opens = t.opens } }
+                else if !out.list_over { out.open = .List; out.per_wallet = .Some(p.max_total_mintable_by_wallet) }
+                else if !set { out.open = .Over }
+            }
+        } } }
+        // Until the creator sets a supply, there's nothing to mint.
+        if m.max_supply.is_zero() { out.open = .Nobody }
+        .Some(move out)
+    }
+
+    fn mint(c: SeaDrop, mut link: blood3.Link, at: blood3.Address, s: bloodmint.Sale, _who: blood3.Address, quantity: u64, proof: Vec<Vec<u8>>) -> Result<blood3.Write, str> {
+        let (.Some(d), .Some(allowed), .Some(payout)) = (link.get(c.at().get_public_drop(at)), link.get(c.at().get_allowed_fee_recipients(at)), link.get(c.at().get_creator_payout_address(at))) else { return .Err("The drop hasn't answered yet.") }
+        let list = s.open == .List
+        let .Some(each) = (if list { s.list_price } else { s.price }) else { return .Err("This drop has no price yet.") }
+        let .Some(cost) = bloodmint.total(each, quantity) else { return .Err("The price is too high to add up.") }
+        if !cost.is_zero() && payout == blood3.ZERO_ADDRESS { return .Err("The creator hasn't said where the money goes yet.") }
+        let n = uint.U256.from_u64(quantity)
+        // The last address is for minting to someone else. Zero is whoever pays.
+        if list {
+            let .Some(t) = c.list else { return .Err("The allowlist isn't set up on this page.") }
+            let .Some(p) = t.params() else { return .Err("The allowlist's price isn't a number.") }
+            let to = fee_address(c, allowed, payout, at, t.fee, t.restricted)?
+            return .Ok(c.at().mint_allow_list(at, to, blood3.ZERO_ADDRESS, n, p, proof).paying(cost))
+        }
+        let to = fee_address(c, allowed, payout, at, d.fee_bps, d.restrict_fee_recipients)?
+        .Ok(c.at().mint_public(at, to, blood3.ZERO_ADDRESS, n).paying(cost))
+    }
+
+    fn minted_by(_c: SeaDrop, mut link: blood3.Link, at: blood3.Address, who: blood3.Address) -> bloodmint.Count {
+        if link.get(token.at(at).get_mint_stats(who)) is .Some(m) { .Is { n: m.minter_num_minted } } else { .Waiting }
+    }
+
+    fn read_list(c: SeaDrop, text: str) -> Result<blood3.Allowlist, u64> {
+        match blood3.Allowlist.parse(text) {
+            .Err(line) => .Err(line),
+            .Ok(list) => {
+                let p: Option<sea.MintParams> = if c.list is .Some(t) { t.params() } else { .None }
+                let .Some(terms) = p else { return .Ok(list.clone()) }
+                let leaves: Vec<[u8; 32]> = []
+                for m in list.members { leaves.push(term_leaf(m, terms)) }
+                .Ok(bloodmint.tree(list.members, move leaves))
+            },
+        }
+    }
+
+    fn trouble(_c: SeaDrop, data: Vec<u8>) -> Option<str> {
+        let .Some(r) = sea.reason(data.clone()) else { return .None }
+        .Some(match r {
+            .NotActive { .. } => "Minting isn't open right now.",
+            .MintQuantityCannotBeZero => "Pick how many to mint.",
+            .MintQuantityExceedsMaxMintedPerWallet { .. } => "That's over the limit for one wallet.",
+            .MintQuantityExceedsMaxSupply { .. } => "There aren't that many left.",
+            .MintQuantityExceedsMaxTokenSupplyForStage { .. } => "There aren't that many left in this phase.",
+            .IncorrectPayment { .. } => "The price just changed. Check it and try again.",
+            .InvalidProof => "This wallet isn't on the allowlist.",
+            .FeeRecipientCannotBeZeroAddress | .FeeRecipientNotAllowed => "This drop doesn't allow the page's fee address.",
+            .CreatorPayoutAddressCannotBeZeroAddress => "The creator hasn't said where the money goes yet.",
+        })
+    }
+
+    fn unfinished(c: SeaDrop) -> Vec<str> {
+        let out: Vec<str> = []
+        if blood3.Address.parse(c.sea) is .None { out.push("`sea` isn't an address") }
+        if !c.fee_to.is_empty() && blood3.Address.parse(c.fee_to) is .None { out.push("`fee_to` isn't an address") }
+        if c.list is .Some(t) {
+            if t.params() is .None { out.push("the allowlist's `price` isn't a number, such as \"0.005\"") }
+            if t.stage == 0 { out.push("the allowlist's `stage` has to be 1 or more") }
+            if t.closes <= t.opens { out.push("the allowlist closes before it opens") }
+            if t.fee > 10_000 { out.push("the allowlist's `fee` is over 100%") }
+        }
+        out
+    }
+}

@@ -20,6 +20,19 @@ pub struct Write {
     tip: Option<uint.U256> = .None,
     /// It puts a new contract on the chain. `to` means nothing then.
     creates: bool = false,
+    /// The function answers yes or no, and no means nothing happened. See `Write.or_refuse`.
+    answers: bool = false,
+}
+
+/// For a function that says `false` when it didn't work, instead of failing, as some old tokens do. If it says so
+/// when it's tried, it counts as refused and never reaches the wallet. No answer at all is fine.
+pub fn Write.or_refuse(w: Write) -> Write { let out = w.clone(); out.answers = true; out }
+
+/// Whether trying `w` gave a plain `false`. `data` is what the function returned.
+pub fn Write.said_no(w: Write, data: [u8]) -> bool {
+    if !w.answers || data.len() < 32 { return false }
+    for i in 0..32u64 { if data[i] != 0 { return false } }
+    true
 }
 
 /// Set the gas limit yourself.

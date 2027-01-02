@@ -1,0 +1,235 @@
+/// Reading an ABI from a stranger. Only names and types that Solidity itself allows get through, and the ABI the binder sees is
+/// written again from those, so nothing in the original can end up in your code or your terminal.
+namespace connect
+
+/// One input or output.
+@derive(Eq, Show)
+pub struct Arg { name: str, type_: str, tuple: str, parts: Vec<Arg> }
+
+/// One function, event or error that checked out.
+@derive(Eq, Show)
+pub struct Item { what: str, name: str, inputs: Vec<Arg>, outputs: Vec<Arg>, mutability: str, indexed: Vec<bool> }
+
+@derive(Eq, Show)
+pub struct Clean { items: Vec<Item>, dropped: u64 }
+
+/// More than any contract has: one can only be 24 KB long.
+const MOST_ITEMS: u64 = 1000
+const MOST_ARGS: u64 = 40
+const DEEPEST: u64 = 5
+
+/// A Solidity name. `$` is legal there, but it means something in Blood's text, so names with one are left out.
+pub fn is_name(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let letter = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_'
+        if !letter && !(i > 0 && b >= '0' && b <= '9') { return false }
+    }
+    !blood3.snake(s).is_empty()
+}
+
+/// Names the generated file can't use: Blood keeps the first three for itself, and the file has a `reason` of its own.
+fn is_taken(s: str) -> bool { let low = blood3.snake(s); for t in ["clone", "copy", "to_owned", "reason"] { if low == t { return true } }; false }
+
+fn digits(s: str, most: u64) -> Option<u64> {
+    if s.is_empty() || s.len() > 4 || s.byte(0) == '0' { return .None }
+    let n: Option<u64> = try std.num.parse_u64(s)
+    if n is .Some(x) { if x <= most { return n } }
+    .None
+}
+
+/// A Solidity type, such as `uint256` or `(tuple)[3][]`. Anything else is refused.
+pub fn is_type(s: str) -> bool {
+    let base = s.clone()
+    let depth: u64 = 0
+    while base.ends_with("]") {
+        let open = base.len() - 1
+        while open > 0 && base.byte(open) != '[' { open -= 1 }
+        if base.byte(open) != '[' { return false }
+        let n = base[open + 1..base.len() - 1].clone()
+        if !n.is_empty() && digits(n, 256) is .None { return false }
+        base = base[0..open].clone()
+        depth += 1
+        if depth > 3 { return false }
+    }
+    for t in ["address", "bool", "string", "bytes", "tuple", "uint", "int"] { if t == base { return true } }
+    let sized: Vec<(str, u64)> = [("uint", 256), ("int", 256), ("bytes", 32)]
+    for p in sized {
+        if !base.starts_with(p.0) { continue }
+        let .Some(n) = digits(base[p.0.len()..base.len()].clone(), p.1) else { return false }
+        return p.0 == "bytes" || n % 8 == 0
+    }
+    false
+}
+
+fn text_of(v: std.json.Value, key: str) -> str { let f = v.get_view(key); if f is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+/// The struct's own name in `struct Shop.Order[]`, if it's a plain one.
+fn struct_name(s: str) -> str {
+    if !s.starts_with("struct ") { return "" }
+    let n = s[7..s.len()].clone()
+    let cut: Option<u64> = try n.find("[")
+    if cut is .Some(at) { n = n[0..at].clone() }
+    for i in 0..n.len() { if n.byte(n.len() - 1 - i) == '.' { n = n[n.len() - i..n.len()].clone(); break } }
+    if is_name(n) && n != "String" { n } else { "" }
+}
+
+fn args_of(v: std.json.Value, key: str, depth: u64) -> Option<Vec<Arg>> {
+    let out: Vec<Arg> = []
+    let list = v.get_view(key)
+    let .Some(all) = list else { return .Some(out) }
+    if !all.is_array() || all.len() > MOST_ARGS || depth > DEEPEST { return .None }
+    for i in 0..all.len() {
+        let one = all.at_view(i)
+        let .Some(a) = one else { return .None }
+        let name = text_of(a, "name")
+        // A name is only a hint. A bad one is as good as none.
+        if !is_name(name) || blood3.snake(name) == "self" { name = "" }
+        let type_ = text_of(a, "type")
+        if !is_type(type_) { return .None }
+        let parts: Vec<Arg> = []
+        if type_.starts_with("tuple") {
+            let .Some(inner) = args_of(a, "components", depth + 1) else { return .None }
+            if inner.is_empty() { return .None }
+            parts = inner.clone()
+        }
+        out.push(Arg { name, type_, tuple: struct_name(text_of(a, "internalType")), parts })
+    }
+    .Some(out)
+}
+
+fn clean_item(v: std.json.Value) -> Option<Item> {
+    let what = text_of(v, "type")
+    let name = text_of(v, "name")
+    if !is_name(name) || what == "function" && is_taken(name) { return .None }
+    let mutability = text_of(v, "stateMutability")
+    if what == "function" {
+        let known = false
+        for m in ["pure", "view", "nonpayable", "payable"] { if m == mutability { known = true } }
+        if !known { return .None }
+    } else { mutability = "" }
+    let .Some(inputs) = args_of(v, "inputs", 0) else { return .None }
+    let outputs: Vec<Arg> = []
+    if what == "function" { let .Some(o) = args_of(v, "outputs", 0) else { return .None }; outputs = o.clone() }
+    let indexed: Vec<bool> = []
+    if what == "event" {
+        let list = v.get_view("inputs")
+        let count: u64 = 0
+        for i in 0..inputs.len() {
+            let on = false
+            if list is .Some(all) { let one = all.at_view(i); if one is .Some(a) { let f = a.get_view("indexed"); if f is .Some(b) { on = b.as_bool() ?? false } } }
+            if on { count += 1 }
+            indexed.push(on)
+        }
+        if count > 3 { return .None }
+    }
+    .Some(Item { what, name, inputs: inputs.clone(), outputs, mutability, indexed })
+}
+
+/// Read an ABI, or a compiler's file with an ABI in it. `None` if it isn't one.
+pub fn clean(json: str) -> Option<Clean> {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(json)
+    let .Some(root) = parsed else { return .None }
+    let inner: Option<std.json.Value> = if root.is_array() { .Some(root.clone()) } else { try root.get("abi") }
+    let .Some(list) = inner else { return .None }
+    if !list.is_array() || list.len() > MOST_ITEMS { return .None }
+    let out = Clean { items: [], dropped: 0 }
+    let used: Vec<str> = []
+    for i in 0..list.len() {
+        let one = list.at_view(i)
+        let .Some(v) = one else { continue }
+        let what = text_of(v, "type")
+        // The page only talks to what's there already, and plain transfers have no name.
+        if what == "constructor" || what == "fallback" || what == "receive" { continue }
+        if what != "function" && what != "event" && what != "error" { out.dropped += 1; continue }
+        let hush = v.get_view("anonymous")
+        if hush is .Some(b) { if b.as_bool() ?? false { continue } }
+        let .Some(item) = clean_item(v) else { out.dropped += 1; continue }
+        // Two that would get the same Blood name can't both be there.
+        let key = "$what ${blood_name(out.items, item)}"
+        if used.contains(key) { out.dropped += 1; continue }
+        used.push(key)
+        out.items.push(item.clone())
+    }
+    .Some(move out)
+}
+
+/// The name the binder gives an item that comes after `before`.
+pub fn blood_name(before: Vec<Item>, i: Item) -> str {
+    let short = blood3.snake(i.name)
+    let same: u64 = 1
+    for o in before { if o.what == i.what && blood3.snake(o.name) == short { same += 1 } }
+    if same > 1 { "${short}_$same" } else { short }
+}
+
+fn write_args(mut w: std.json.Writer, args: Vec<Arg>, indexed: Vec<bool>) {
+    w.begin_array()
+    for i in 0..args.len() {
+        let a = args[i].clone()
+        w.begin_object()
+        w.field_str("name", a.name)
+        w.field_str("type", a.type_)
+        if i < indexed.len() { w.field_bool("indexed", indexed[i]) }
+        if !a.tuple.is_empty() { w.field_str("internalType", "struct ${a.tuple}") }
+        if !a.parts.is_empty() { w.key("components"); write_args(mut w, a.parts, []) }
+        w.end_object()
+    }
+    w.end_array()
+}
+
+/// The ABI again, from nothing but what was checked. `plain` leaves out everything with a struct in it.
+pub fn rewrite(c: Clean, plain: bool) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for i in c.items {
+        if plain && i.is_complex() { continue }
+        w.begin_object()
+        w.field_str("type", i.what)
+        w.field_str("name", i.name)
+        if i.what == "function" { w.field_str("stateMutability", i.mutability) }
+        w.key("inputs")
+        write_args(mut w, i.inputs, i.indexed)
+        if i.what == "function" { w.key("outputs"); write_args(mut w, i.outputs, []) }
+        w.end_object()
+    }
+    w.end_array()
+    std.json.Writer.finish(move w)
+}
+
+/// Whether the plain file leaves this one out.
+pub fn Item.is_complex(i: Item) -> bool { has_struct(i.inputs) || has_struct(i.outputs) }
+
+fn has_struct(args: Vec<Arg>) -> bool { for a in args { if a.type_.starts_with("tuple") { return true } }; false }
+
+/// A type the way signatures write it.
+pub fn Arg.kind(a: Arg) -> str {
+    if !a.type_.starts_with("tuple") { return if a.type_.starts_with("uint[") || a.type_ == "uint" { a.type_.replace("uint", "uint256") } else if a.type_.starts_with("int[") || a.type_ == "int" { a.type_.replace("int", "int256") } else { a.type_.clone() } }
+    let inner: Vec<str> = []
+    for p in a.parts { inner.push(p.kind()) }
+    "(${std.text.join(inner, ",")})${a.type_[5..a.type_.len()]}"
+}
+
+pub fn Item.signature(i: Item) -> str {
+    let kinds: Vec<str> = []
+    for a in i.inputs { kinds.push(a.kind()) }
+    "${i.name}(${std.text.join(kinds, ",")})"
+}
+
+/// The whole line, for a person to read.
+pub fn Item.line(i: Item) -> str {
+    let ins: Vec<str> = []
+    for a in i.inputs { ins.push(if a.name.is_empty() { a.kind() } else { "${a.kind()} ${a.name}" }) }
+    let outs: Vec<str> = []
+    for a in i.outputs { outs.push(a.kind()) }
+    let how = if i.mutability == "nonpayable" { "" } else { " ${i.mutability}" }
+    "${i.name}(${std.text.join(ins, ", ")})$how${if outs.is_empty() { "" } else { " returns (${std.text.join(outs, ", ")})" }}"
+}
+
+/// Words from the network, safe to print: one short line with nothing in it a terminal acts on.
+pub fn plain(s: str) -> str {
+    let out = ""
+    for i in 0..std.num.min(s.len(), 160) { let b = s.byte(i); out.push_byte(if b >= 32 && b < 127 { b } else { '?' }) }
+    if s.len() > 160 { out.push("...") }
+    out
+}

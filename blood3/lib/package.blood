@@ -1,7 +1,7 @@
 /// Dapps in Blood: typed contracts, browser wallets, reads and transactions. Never holds a key.
 Package {
     name: "blood3"
-    version: "0.5.0"
+    version: "0.6.0"
     caps: []
     deps: [Dep { name: "html", source: .Blood }, Dep { name: "uint", source: .Blood }]
 }

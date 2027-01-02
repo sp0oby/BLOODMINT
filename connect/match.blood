@@ -1,0 +1,338 @@
+/// Working out which function answers which question. A name only counts if the whole function fits: its name, what goes in, what
+/// comes out, and whether it takes coins. Anything about money has to be the only one of its kind, or it's left for a person.
+namespace connect
+
+/// One of the contract's functions, and the name the binder gives it.
+@derive(Eq, Show)
+pub struct Fn { item: Item, call: str }
+
+@derive(Eq, Show)
+pub enum Kind { Ours, SeaDrop, HashLips, Own }
+
+/// What came out. An empty name means the contract doesn't have it, or it isn't certain.
+@derive(Eq, Show)
+pub struct Found {
+    kind: Kind,
+    /// The function that mints, whether it takes the address as well, and whether it takes coins.
+    mint: Option<Fn> = .None,
+    mint_to: bool = false,
+    price: Option<Fn> = .None,
+    /// Minting takes no coins at all.
+    free: bool = false,
+    supply: Option<Fn> = .None,
+    minted: Option<Fn> = .None,
+    paused: Option<Fn> = .None,
+    active: Option<Fn> = .None,
+    opens: Option<Fn> = .None,
+    closes: Option<Fn> = .None,
+    per_wallet: Option<Fn> = .None,
+    per_mint: Option<Fn> = .None,
+    counted: Option<Fn> = .None,
+    revealed: Option<Fn> = .None,
+    list_mint: Option<Fn> = .None,
+    list_active: Option<Fn> = .None,
+    list_price: Option<Fn> = .None,
+    root: Option<Fn> = .None,
+    /// How the allowlist is hashed, once the contract's own root has shown it.
+    leaf: Option<bloodmint.Leaf> = .None,
+    /// The first piece's number, and what follows the number in a file's name, once the contract has shown them.
+    first: Option<u64> = .None,
+    ending: Option<str> = .None,
+
+    owner: Option<Fn> = .None,
+    set_paused: Option<Fn> = .None,
+    pause: Option<Fn> = .None,
+    unpause: Option<Fn> = .None,
+    set_active: Option<Fn> = .None,
+    flip: Option<Fn> = .None,
+    set_price: Option<Fn> = .None,
+    set_limit: Option<Fn> = .None,
+    set_supply: Option<Fn> = .None,
+    set_list: Option<Fn> = .None,
+    set_list_price: Option<Fn> = .None,
+    set_root: Option<Fn> = .None,
+    folder: Option<Fn> = .None,
+    set_art: Option<Fn> = .None,
+    set_hidden: Option<Fn> = .None,
+    set_revealed: Option<Fn> = .None,
+    reveal: Option<Fn> = .None,
+    royalty: bool = false,
+    set_royalty: Option<Fn> = .None,
+    reserve: Option<Fn> = .None,
+    withdraw: Option<Fn> = .None,
+
+    /// The contract's own errors whose names say plainly what went wrong, and the words for them.
+    errors: Vec<(str, str)> = [],
+
+    /// What a person has to finish before the page can mint, and what they should look at.
+    todo: Vec<Gap> = [],
+    look: Vec<Gap> = [],
+}
+
+/// Something this couldn't work out, and the functions it might be.
+@derive(Eq, Show)
+pub struct Gap { why: str, maybe: Vec<str> }
+
+const MINTS: [str; 5] = ["mint", "publicMint", "mintPublic", "publicSaleMint", "mintPublicSale"]
+const AMOUNTS: [str; 22] = ["quantity", "_quantity", "quantity_", "amount", "_amount", "amount_", "mintAmount", "_mintAmount", "qty", "_qty", "count", "_count", "numberOfTokens", "_numberOfTokens", "numTokens", "_numTokens", "tokenQuantity", "_tokenQuantity", "howMany", "_howMany", "mintQuantity", "_mintQuantity"]
+const PEOPLE: [str; 11] = ["to", "_to", "to_", "recipient", "_recipient", "receiver", "_receiver", "minter", "account", "beneficiary", "destination"]
+const PRICES: [str; 12] = ["price", "cost", "mintPrice", "publicPrice", "publicMintPrice", "publicSalePrice", "publicCost", "mintCost", "salePrice", "PRICE", "MINT_PRICE", "PUBLIC_PRICE"]
+const SUPPLIES: [str; 7] = ["maxSupply", "MAX_SUPPLY", "collectionSize", "maxTokens", "MAX_TOKENS", "supplyCap", "maxTotalSupply"]
+const ACTIVES: [str; 18] = ["saleActive", "isSaleActive", "saleIsActive", "publicSaleActive", "isPublicSaleActive", "publicSaleIsActive", "publicMintActive", "isPublicMintActive", "mintActive", "isMintActive", "mintEnabled", "isMintEnabled", "publicMintEnabled", "publicSaleEnabled", "saleOpen", "mintOpen", "publicMintOpen", "publicSaleOpen"]
+const OPENS: [str; 6] = ["startTime", "saleStartTime", "publicSaleStartTime", "publicStartTime", "mintStartTime", "publicMintStartTime"]
+const CLOSES: [str; 6] = ["endTime", "saleEndTime", "publicSaleEndTime", "publicEndTime", "mintEndTime", "publicMintEndTime"]
+const WALLETS: [str; 14] = ["maxPerWallet", "MAX_PER_WALLET", "maxMintPerWallet", "maxMintsPerWallet", "MAX_MINT_PER_WALLET", "maxMintAmountPerWallet", "walletLimit", "WALLET_LIMIT", "maxPerAddress", "MAX_PER_ADDRESS", "maxMintPerAddress", "maxPerAddressDuringMint", "perWalletLimit", "nftPerAddressLimit"]
+const TXS: [str; 10] = ["maxPerTx", "MAX_PER_TX", "maxMintPerTx", "MAX_MINT_PER_TX", "maxMintAmountPerTx", "maxPerTransaction", "MAX_PER_TRANSACTION", "maxPerMint", "MAX_PER_MINT", "maxMintAmount"]
+const COUNTS: [str; 11] = ["numberMinted", "minted", "mintedPerWallet", "walletMints", "walletMinted", "mintedCount", "amountMinted", "mintedByAddress", "addressMintedBalance", "mintedPerAddress", "totalMintedByAddress"]
+const LIST_MINTS: [str; 9] = ["allowlistMint", "allowListMint", "whitelistMint", "whiteListMint", "mintAllowlist", "mintAllowList", "mintWhitelist", "presaleMint", "mintPresale"]
+const LIST_ACTIVES: [str; 12] = ["allowlistActive", "isAllowlistActive", "allowListActive", "isAllowListActive", "allowlistMintEnabled", "allowlistMintActive", "whitelistActive", "isWhitelistActive", "whitelistMintEnabled", "whitelistMintActive", "presaleActive", "isPresaleActive"]
+const LIST_PRICES: [str; 9] = ["allowlistPrice", "allowListPrice", "ALLOWLIST_PRICE", "whitelistPrice", "whitelistCost", "WHITELIST_PRICE", "allowlistCost", "presalePrice", "PRESALE_PRICE"]
+const ROOTS: [str; 5] = ["merkleRoot", "allowlistMerkleRoot", "allowlistRoot", "whitelistMerkleRoot", "root"]
+const FOLDERS: [str; 4] = ["baseURI", "baseTokenURI", "uriPrefix", "baseUri"]
+const SET_ARTS: [str; 5] = ["setBaseURI", "setBaseUri", "setBaseTokenURI", "setUriPrefix", "updateBaseURI"]
+const SET_HIDDENS: [str; 9] = ["setHiddenURI", "setHiddenUri", "setHiddenMetadataUri", "setHiddenMetadataURI", "setNotRevealedURI", "setNotRevealedUri", "setUnrevealedURI", "setPreRevealURI", "setPlaceholderURI"]
+const ROYALTIES: [str; 4] = ["setDefaultRoyalty", "setRoyalty", "setRoyaltyInfo", "setRoyalties"]
+const RESERVES: [str; 10] = ["reserve", "airdrop", "ownerMint", "adminMint", "devMint", "teamMint", "mintForAddress", "reserveMint", "mintReserve", "giftMint"]
+const WITHDRAWS: [str; 5] = ["withdraw", "withdrawAll", "withdrawMoney", "withdrawETH", "withdrawFunds"]
+
+fn listed(all: [str], s: str) -> bool { for a in all { if a == s { return true } }; false }
+
+/// Whether a list of types is exactly this, such as `"uint256,address"`. `uint` is any unsigned number.
+fn fits(args: Vec<Arg>, want: str) -> bool {
+    let words: Vec<str> = if want.is_empty() { [] } else { want.split(",") }
+    if words.len() != args.len() { return false }
+    for i in 0..args.len() {
+        let k = args[i].kind()
+        let number = k.starts_with("uint") && !k.contains("[")
+        if !(k == words[i] || words[i] == "uint" && number) { return false }
+    }
+    true
+}
+
+fn is_read(i: Item) -> bool { i.what == "function" && (i.mutability == "view" || i.mutability == "pure") }
+
+/// Every function with one of these names, this shape and these results. `how` is "read", "write" or "pay".
+fn all_of(fns: Vec<Fn>, names: [str], how: str, takes: str, gives: str) -> Vec<Fn> {
+    let out: Vec<Fn> = []
+    for f in fns {
+        let right = match how { "read" => is_read(f.item), "write" => f.item.mutability == "nonpayable", _ => f.item.mutability == "payable" }
+        if right && !f.call.is_empty() && listed(names, f.item.name) && fits(f.item.inputs, takes) && (how != "read" || fits(f.item.outputs, gives)) { out.push(f.clone()) }
+    }
+    out
+}
+
+/// The only one that fits. With more than one there's no telling, so it's a gap, and nothing is picked.
+fn only(mut r: Found, all: Vec<Fn>, what: str) -> Option<Fn> {
+    if all.len() == 1 { return .Some(all[0].clone()) }
+    if all.len() > 1 { r.look.push(Gap { why: "more than one function could be $what, so the page leaves it out", maybe: lines(all) }) }
+    .None
+}
+
+fn lines(all: Vec<Fn>) -> Vec<str> { let out: Vec<str> = []; for f in all { if out.len() < 12 { out.push(f.item.line()) } }; out }
+
+fn lower(s: str) -> str { std.text.ascii_lower_str(s) }
+fn has_any(s: str, words: [str]) -> bool { let low = lower(s); for w in words { if low.contains(w) { return true } }; false }
+
+/// Whether a name is about the allowlist's own phase.
+fn is_listish(s: str) -> bool { has_any(s, ["allowlist", "allow_list", "whitelist", "white_list", "presale", "pre_sale", "wl", "merkle"]) }
+
+/// `cost` to `setCost`.
+fn setter_of(f: Option<Fn>) -> str {
+    let .Some(g) = f else { return "" }
+    let b = g.item.name.byte(0)
+    if b < 'a' || b > 'z' { return "" }
+    let out = "set"
+    out.push_byte(b - 32)
+    out.push(g.item.name[1..g.item.name.len()])
+    out
+}
+
+fn one_write(fns: Vec<Fn>, name: str, takes: str) -> Option<Fn> {
+    if name.is_empty() { return .None }
+    let all = all_of(fns, [name.clone()], "write", takes, "")
+    if all.len() == 1 { .Some(all[0].clone()) } else { .None }
+}
+
+fn first_write(fns: Vec<Fn>, names: [str], takes: str) -> Option<Fn> {
+    let all = all_of(fns, names, "write", takes, "")
+    if all.len() == 1 { .Some(all[0].clone()) } else { .None }
+}
+
+/// Every function in the ABI, with its Blood name. `plain` is for the file without structs: what it leaves out has no name, and
+/// doesn't count for the numbers after the others.
+pub fn functions(c: Clean, plain: bool = false) -> Vec<Fn> {
+    let out: Vec<Fn> = []
+    let before: Vec<Item> = []
+    for i in c.items {
+        if plain && i.is_complex() { if i.what == "function" { out.push(Fn { item: i.clone(), call: "" }) }; continue }
+        if i.what == "function" { out.push(Fn { item: i.clone(), call: blood_name(before, i) }) }
+        before.push(i.clone())
+    }
+    out
+}
+
+fn has_all(fns: Vec<Fn>, want: [str]) -> bool {
+    for w in want {
+        let found = false
+        for f in fns { if f.item.signature() == w { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+pub const OURS: [str; 17] = ["mint(uint256)", "allowlistMint(uint256,bytes32[])", "phase()", "price()", "allowlistPrice()", "maxSupply()", "totalSupply()", "maxPerWallet()", "merkleRoot()", "minted(address)", "metadataLocked()", "contractURI()", "setPhase(uint8)", "setPrices(uint256,uint256)", "setHiddenURI(string)", "reserve(address,uint256)", "withdraw(address)"]
+pub const SEADROP: [str; 5] = ["mintSeaDrop(address,uint256)", "getMintStats(address)", "updatePublicDrop(address,(uint80,uint48,uint48,uint16,uint16,bool))", "updateAllowList(address,(bytes32,string[],string))", "maxSupply()"]
+
+pub const HASHLIPS: [str; 21] = ["mint(uint256)", "whitelistMint(uint256,bytes32[])", "mintForAddress(uint256,address)", "cost()", "maxSupply()", "totalSupply()", "maxMintAmountPerTx()", "paused()", "whitelistMintEnabled()", "revealed()", "merkleRoot()", "whitelistClaimed(address)", "owner()", "setPaused(bool)", "setWhitelistMintEnabled(bool)", "setRevealed(bool)", "setCost(uint256)", "setMerkleRoot(bytes32)", "setUriPrefix(string)", "setHiddenMetadataUri(string)", "withdraw()"]
+
+/// Whether these are single pieces with a file each, which is what the page shows.
+pub fn is_721(fns: Vec<Fn>) -> bool { has_all(fns, ["ownerOf(uint256)", "tokenURI(uint256)"]) }
+
+/// Whether the contract reads out a price or a fee that the ready-made connection doesn't know about.
+fn has_other_money(fns: Vec<Fn>, known: [str]) -> bool {
+    for f in fns { if is_read(f.item) && !listed(known, f.item.signature()) && !has_any(f.item.name, ["royalt"]) && has_any(f.item.name, ["price", "cost", "fee", "paymenttoken", "paytoken", "currency", "erc20"]) { return true } }
+    false
+}
+
+pub fn work_out(c: Clean, plain: bool = false) -> Found {
+    let fns = functions(c, plain)
+    if has_all(fns, OURS) && !has_other_money(fns, OURS) { return Found { kind: .Ours } }
+    if has_all(fns, SEADROP) { return Found { kind: .SeaDrop } }
+    if has_all(fns, HASHLIPS) && !has_other_money(fns, HASHLIPS) { return Found { kind: .HashLips } }
+    let r = Found { kind: .Own }
+    find_mint(mut r, fns)
+    find_price(mut r, fns)
+    find_switch(mut r, fns)
+    r.supply = only(mut r, all_of(fns, SUPPLIES, "read", "", "uint"), "the supply")
+    r.minted = only(mut r, all_of(fns, ["totalSupply"], "read", "", "uint"), "how many are out")
+    r.per_wallet = only(mut r, all_of(fns, WALLETS, "read", "", "uint"), "the limit per wallet")
+    r.per_mint = only(mut r, all_of(fns, TXS, "read", "", "uint"), "the limit per transaction")
+    r.counted = only(mut r, all_of(fns, COUNTS, "read", "address", "uint"), "how many a wallet has minted")
+    r.revealed = only(mut r, all_of(fns, ["revealed", "isRevealed"], "read", "", "bool"), "whether the art is out")
+    if r.supply is .None {
+        let near: Vec<Fn> = []
+        for f in fns { if is_read(f.item) && f.item.inputs.is_empty() && f.item.name != "totalSupply" && has_any(f.item.name, ["supply", "max", "cap"]) && !has_any(f.item.name, ["wallet", "address", "tx", "transaction"]) { near.push(f.clone()) } }
+        r.look.push(Gap { why: "no supply found, so the page treats this as an open edition", maybe: lines(near) })
+    }
+    find_list(mut r, fns)
+    find_owner(mut r, fns)
+    for i in c.items { if i.what == "error" { if words_for(i.name) is .Some(w) { r.errors.push((i.signature(), w.clone())) } } }
+    r
+}
+
+/// What an error's name says, if it's one of the usual ones.
+pub fn words_for(name: str) -> Option<str> {
+    if has_any(name, ["soldout", "maxsupply", "exceedssupply", "supplyexceeded", "notenoughsupply"]) { return .Some("There aren't that many left.") }
+    if has_any(name, ["perwallet", "walletlimit", "peraddress", "maxmintsreached", "walletmax"]) { return .Some("That's over the limit for one wallet.") }
+    if has_any(name, ["wrongvalue", "wrongprice", "incorrectvalue", "incorrectpayment", "incorrectprice", "invalidvalue", "invalidpayment", "insufficientpayment", "insufficientvalue", "notenoughether", "insufficienteth"]) { return .Some("The price just changed. Check it and try again.") }
+    if has_any(name, ["notactive", "notopen", "notstarted", "saleclosed", "mintclosed", "enforcedpause", "notlive", "saleinactive", "mintpaused", "salepaused", "saleended", "mintended"]) { return .Some("Minting isn't open right now.") }
+    if has_any(name, ["invalidproof", "notallowlisted", "notwhitelisted", "notonallowlist"]) { return .Some("This wallet isn't on the allowlist.") }
+    .None
+}
+
+fn find_mint(mut r: Found, fns: Vec<Fn>) {
+    let fine: Vec<Fn> = []
+    let near: Vec<Fn> = []
+    for f in fns {
+        if f.item.what != "function" || is_read(f.item) { continue }
+        let known_name = listed(MINTS, f.item.name)
+        let one = fits(f.item.inputs, "uint") && listed(AMOUNTS, f.item.inputs[0].name)
+        let two = fits(f.item.inputs, "address,uint") && listed(PEOPLE, f.item.inputs[0].name) && listed(AMOUNTS, f.item.inputs[1].name) && f.item.mutability == "payable"
+        if known_name && !f.call.is_empty() && (one || two) { fine.push(f.clone()) } else if has_any(f.item.name, ["mint", "buy", "purchase", "claim"]) && !is_listish(f.item.name) { near.push(f.clone()) }
+    }
+    if fine.len() == 1 {
+        r.mint_to = fine[0].item.inputs.len() == 2
+        r.mint = .Some(fine[0].clone())
+        return
+    }
+    for f in fine { near.push(f.clone()) }
+    r.todo.push(Gap { why: if fine.is_empty() { "which function people mint with" } else { "which of these people mint with" }, maybe: lines(near) })
+}
+
+/// The price counts only if it's the one thing in the contract that looks like a price.
+fn find_price(mut r: Found, fns: Vec<Fn>) {
+    let near: Vec<Fn> = []
+    let named: Vec<Fn> = all_of(fns, PRICES, "read", "", "uint")
+    let doubt = ""
+    for f in fns {
+        if !is_read(f.item) || has_any(f.item.name, ["royalt"]) { continue }
+        if has_any(f.item.name, ["paymenttoken", "paytoken", "currency", "erc20", "mintfee", "protocolfee", "platformfee", "creatorfee"]) || lower(f.item.name) == "fee" || lower(f.item.name) == "fees" { near.push(f.clone()); doubt = "minting may cost more than the price, or another coin"; continue }
+        if has_any(f.item.name, ["price", "cost"]) && !is_listish(f.item.name) { near.push(f.clone()) }
+    }
+    let takes_coins = if r.mint is .Some(m) { m.item.mutability == "payable" } else { true }
+    if !takes_coins && near.is_empty() { r.free = true; return }
+    if named.len() == 1 && near.len() == 1 && takes_coins { r.price = .Some(named[0].clone()); return }
+    if doubt.is_empty() { doubt = if near.is_empty() { "what a piece costs: the contract takes coins, and no function says how many" } else if !takes_coins { "what a piece costs: there's a price, and minting takes no coins" } else { "what a piece costs" } }
+    r.todo.push(Gap { why: doubt, maybe: lines(near) })
+}
+
+fn find_switch(mut r: Found, fns: Vec<Fn>) {
+    r.paused = only(mut r, all_of(fns, ["paused", "isPaused", "mintPaused", "salePaused"], "read", "", "bool"), "the switch that pauses it")
+    r.active = only(mut r, all_of(fns, ACTIVES, "read", "", "bool"), "the switch that opens it")
+    r.opens = only(mut r, all_of(fns, OPENS, "read", "", "uint"), "when it opens")
+    r.closes = only(mut r, all_of(fns, CLOSES, "read", "", "uint"), "when it closes")
+    let near: Vec<Fn> = []
+    for f in fns {
+        if !is_read(f.item) || !f.item.inputs.is_empty() || is_listish(f.item.name) { continue }
+        let taken = false
+        for t in [r.paused.clone(), r.active.clone(), r.opens.clone(), r.closes.clone()] { if t is .Some(g) { if g.item == f.item { taken = true } } }
+        if !taken && has_any(f.item.name, ["phase", "state", "stage", "status", "active", "paused", "open", "live", "enabled", "start", "endtime"]) { near.push(f.clone()) }
+    }
+    if near.is_empty() { return }
+    let known_one = r.active is .Some(_) || r.paused is .Some(_) || r.opens is .Some(_)
+    let gap = Gap { why: "whether the mint is open: these may have a say in it, and their names don't show how", maybe: lines(near) }
+    if known_one { r.look.push(gap) } else { r.todo.push(gap) }
+}
+
+fn find_list(mut r: Found, fns: Vec<Fn>) {
+    let fine: Vec<Fn> = []
+    let near: Vec<Fn> = []
+    for f in all_of(fns, LIST_MINTS, "pay", "uint,bytes32[]", "") { if listed(AMOUNTS, f.item.inputs[0].name) { fine.push(f.clone()) } }
+    for f in fns { if f.item.what == "function" && is_listish(f.item.name) { near.push(f.clone()) } }
+    if near.is_empty() { return }
+    r.list_mint = only(mut r, fine, "how the allowlist mints")
+    r.list_active = only(mut r, all_of(fns, LIST_ACTIVES, "read", "", "bool"), "the allowlist's switch")
+    r.root = only(mut r, all_of(fns, ROOTS, "read", "", "bytes32"), "the allowlist's root")
+    r.list_price = only(mut r, all_of(fns, LIST_PRICES, "read", "", "uint"), "the allowlist's price")
+    // Any other price with the allowlist in its name puts this one in doubt.
+    let prices: u64 = 0
+    for f in near { if is_read(f.item) && has_any(f.item.name, ["price", "cost", "fee"]) { prices += 1 } }
+    if prices != 1 { r.list_price = .None }
+    if r.list_mint is .Some(_) && r.list_active is .Some(_) && r.root is .Some(_) && r.list_price is .Some(_) { return }
+    r.look.push(Gap { why: "the allowlist: not all of its parts are certain, so the page only shows the public phase", maybe: lines(near) })
+    r.list_mint = .None
+}
+
+fn find_owner(mut r: Found, fns: Vec<Fn>) {
+    r.owner = only(mut r, all_of(fns, ["owner"], "read", "", "address"), "who owns it")
+    if r.owner is .None { r.look.push(Gap { why: "who owns it: the owner page can't tell, so it only shows the contract", maybe: [] }); return }
+    r.set_paused = one_write(fns, setter_of(r.paused), "bool")
+    if r.set_paused is .None && r.paused is .Some(_) { r.pause = one_write(fns, "pause", ""); r.unpause = one_write(fns, "unpause", ""); if r.pause is .None || r.unpause is .None { r.pause = .None; r.unpause = .None } }
+    r.set_active = one_write(fns, setter_of(r.active), "bool")
+    // A flip is only safe when its own switch is all that decides.
+    if r.set_active is .None && r.active is .Some(_) && r.paused is .None && r.opens is .None && r.closes is .None { r.flip = first_write(fns, ["flipSaleState", "toggleSale", "toggleSaleActive", "togglePublicSale", "flipPublicSale", "toggleMint", "flipSaleActive", "toggleMintActive"], "") }
+    r.set_price = one_write(fns, setter_of(r.price), "uint")
+    r.set_limit = one_write(fns, setter_of(r.per_wallet), "uint")
+    r.set_supply = one_write(fns, setter_of(r.supply), "uint")
+    if r.list_mint is .Some(_) {
+        r.set_list = one_write(fns, setter_of(r.list_active), "bool")
+        r.set_list_price = one_write(fns, setter_of(r.list_price), "uint")
+        r.set_root = one_write(fns, setter_of(r.root), "bytes32")
+    }
+    r.folder = only(mut r, all_of(fns, FOLDERS, "read", "", "string"), "where the art is")
+    r.set_art = first_write(fns, SET_ARTS, "string")
+    r.set_hidden = first_write(fns, SET_HIDDENS, "string")
+    r.set_revealed = one_write(fns, setter_of(r.revealed), "bool")
+    if r.set_revealed is .None && r.revealed is .Some(_) { r.reveal = one_write(fns, "reveal", "") }
+    let pays = all_of(fns, ["royaltyInfo"], "read", "uint256,uint256", "address,uint256")
+    r.set_royalty = first_write(fns, ROYALTIES, "address,uint96")
+    r.royalty = pays.len() == 1 && r.set_royalty is .Some(_)
+    // Who gets it and how many could be either way around, so the types decide.
+    let gifts: Vec<Fn> = []
+    for shape in ["address,uint", "uint,address"] { for f in all_of(fns, RESERVES, "write", shape, "") { let n = if f.item.inputs[0].kind() == "address" { f.item.inputs[1].name.clone() } else { f.item.inputs[0].name.clone() }; if listed(AMOUNTS, n) { gifts.push(f.clone()) } } }
+    r.reserve = only(mut r, gifts, "free pieces for the owner")
+    // An address here could be a coin to take out instead of a person, unless its name says who it is.
+    let outs = all_of(fns, WITHDRAWS, "write", "", "")
+    for f in all_of(fns, WITHDRAWS, "write", "address", "") { if listed(PEOPLE, f.item.inputs[0].name) { outs.push(f.clone()) } else { r.look.push(Gap { why: "what the address in this one is for, so the owner page leaves it out", maybe: [f.item.line()] }) } }
+    r.withdraw = only(mut r, outs, "taking out the money")
+}

@@ -1,0 +1,218 @@
+/// `blood run connect.main -- 0xYOUR_CONTRACT` connects both pages to a contract that's already on the chain.
+namespace connect
+
+const USAGE: str = """
+Connect the page to your own contract.
+
+  blood run connect.main -- 0xYOUR_CONTRACT                find its ABI on Sourcify, or Etherscan with ETHERSCAN_API_KEY set
+  blood run connect.main -- 0xYOUR_CONTRACT --abi FILE     use an ABI you have, from Foundry, Hardhat or an explorer
+  add --force to write over files you've changed
+
+The chain is the one in drop.blood.
+"""
+
+struct Asked { at: blood3.Address, abi: str = "", force: bool = false }
+
+/// What was typed after the command. `None` if it doesn't make sense.
+pub fn read_args(all: Vec<str>) -> Option<Asked> {
+    let at: Option<blood3.Address> = .None
+    let out = Asked { at: blood3.ZERO_ADDRESS }
+    let i: u64 = 0
+    while i < all.len() {
+        if all[i] == "--force" { out.force = true }
+        else if all[i] == "--abi" && i + 1 < all.len() && out.abi.is_empty() { i += 1; out.abi = all[i].clone() }
+        else if at is .None { at = blood3.Address.parse(all[i]); if at is .None { return .None } }
+        else { return .None }
+        i += 1
+    }
+    let .Some(a) = at else { return .None }
+    if a == blood3.ZERO_ADDRESS { return .None }
+    out.at = a
+    .Some(move out)
+}
+
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
+
+/// Whether the files can be written: real files in this project, and only ones nobody has changed.
+fn may_write(force: bool) -> bool needs { std.sys.Fs } fails { blood3.kit.Problem } {
+    let here: Option<bool> = try std.sys.Fs.exists("drop.blood")
+    if here != .Some(true) { fail blood3.kit.Problem { msg: "there's no drop.blood here. Run this in the project folder" } }
+    let any = false
+    for path in [MINT_FILE, OWNER_FILE, ABI_FILE, "abi", "owner"] {
+        let seen: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+        let .Some(s) = seen else { continue }
+        let folder = path == "abi" || path == "owner"
+        if folder && s.kind != .Dir || !folder && s.kind != .File { fail blood3.kit.Problem { msg: "$path is a link or something else odd, so this won't write there" } }
+        if folder { continue }
+        any = true
+        if !force && !is_untouched(blood3.kit.read_text(path)?) { fail blood3.kit.Problem { msg: "$path has changes of yours. Add --force to write over it, and keep a copy first" } }
+    }
+    any
+}
+
+/// Write next to the file and swap it in, so a full disk can't leave half of one.
+fn save(f: File) needs { std.sys.Fs } fails { blood3.kit.Problem } {
+    try {
+        if f.path == ABI_FILE { std.sys.Fs.make_dir_all("abi")? }
+        let fresh = "${f.path}.new"
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(fresh), .CreateNew, 0o644)?
+        defer { std.sys.Fs.close(move fd) ?? () }
+        std.sys.Fs.write_all(fd, std.bytes.of_str(f.text))?
+        std.sys.Fs.rename(fresh, f.path)?
+    } catch { std.sys.IoError { .. } => fail blood3.kit.Problem { msg: "can't write ${f.path}. If ${f.path}.new is there, delete it and try again" } }
+}
+
+fn said_yes() -> bool needs { std.sys.Stdio } {
+    let line = std.bytes.Bytes.new()
+    let got: Option<u64> = try std.sys.Stdio.read_in(mut line)
+    if got is .None { return false }
+    let text: Option<str> = try line.to_str()
+    let word = lower((text ?? "").trim().clone())
+    word == "y" || word == "yes"
+}
+
+/// Ask the contract each thing that was found. One that doesn't answer isn't what its name says.
+fn check_number(chain: blood3.Chain, at: blood3.Address, mut r: Found, what: str, move f: Option<Fn>, money: bool) -> Option<Fn> needs { http.Client, std.sys.Stdio } {
+    let .Some(g) = f else { return .None }
+    match call(chain, bloodmint.ask_number(at, "${g.item.name}()", [], [])) {
+        .Yes { v } => say("  ${pad(what)}${g.item.name}()  now ${if money { "${blood3.format_ether(v)} ${plain(chain.symbol)}" } else { "$v" }}"),
+        .Refused => {
+            let gap = Gap { why: "$what: this didn't answer when asked", maybe: [g.item.line()] }
+            if money { r.todo.push(gap) } else { r.look.push(gap) }
+            return .None
+        },
+        .Unreached => say("  ${pad(what)}${g.item.name}()"),
+    }
+    .Some(g.clone())
+}
+
+fn check_flag(chain: blood3.Chain, at: blood3.Address, mut r: Found, what: str, move f: Option<Fn>) -> Option<Fn> needs { http.Client, std.sys.Stdio } {
+    let .Some(g) = f else { return .None }
+    match call(chain, bloodmint.ask_flag(at, "${g.item.name}()", [], [])) {
+        .Yes { v } => say("  ${pad(what)}${g.item.name}()  now $v"),
+        // Without its switch the page can't tell whether the mint is open.
+        .Refused => { r.todo.push(Gap { why: "$what: this didn't answer when asked", maybe: [g.item.line()] }); return .None },
+        .Unreached => say("  ${pad(what)}${g.item.name}()"),
+    }
+    .Some(g.clone())
+}
+
+fn pad(s: str) -> str { let out = s.clone(); while out.len() < 22 { out.push(" ") }; out }
+
+/// What only the live contract can show: how pieces are numbered, what their files are called, and how the allowlist is hashed.
+fn ask_around(chain: blood3.Chain, at: blood3.Address, mut r: Found) needs { http.Client, std.sys.Fs } {
+    let zero = bloodmint.known.Ours {}.owner_of(at, uint.U256.ZERO)
+    let one = bloodmint.known.Ours {}.owner_of(at, uint.U256.from_u64(1))
+    match call(chain, zero) {
+        .Yes { .. } => r.first = .Some(0),
+        .Refused => if call(chain, one) is .Yes { .. } { r.first = .Some(1) },
+        .Unreached => {},
+    }
+    if r.first is .Some(n) { if call(chain, bloodmint.known.Ours {}.token_uri(at, uint.U256.from_u64(n))) is .Yes { v } {
+        if v.ends_with("/$n.json") { r.ending = .Some(".json") } else if v.ends_with("/$n") { r.ending = .Some("") }
+    } }
+    if r.first is .None { r.look.push(Gap { why: "whether pieces count from 0 or 1: nothing is minted yet. Set FIRST in contract.blood", maybe: [] }) }
+    if r.list_mint is .None { return }
+    if r.root is .Some(f) { if call(chain, bloodmint.ask_word(at, "${f.item.name}()", [], [])) is .Yes { v: root } { if bloodmint.has_root(root) {
+        let text: Option<str> = try std.sys.Fs.read_text("allowlist.txt")
+        for l in [bloodmint.Leaf.Packed, bloodmint.Leaf.Twice] { if bloodmint.list_for(text ?? "", l) is .Ok(list) { if list.root().to_vec() == root { r.leaf = .Some(l) } } }
+    } } }
+    if r.leaf is .None {
+        // A root only shows how its owner hashed the list. How the contract does it is in its source.
+        let text: Option<str> = try std.sys.Fs.read_text("allowlist.txt")
+        r.look.push(Gap { why: "how the contract hashes its allowlist, so the page only shows the public phase. Look for `keccak256` in its source, set the root that goes with it, not the one from `blood run -- check`, and run this again", maybe: roots(text ?? "") })
+    }
+}
+
+/// The root of allowlist.txt for each way of hashing an address.
+pub fn roots(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in [(bloodmint.Leaf.Packed, "keccak256(abi.encodePacked(msg.sender))"), (bloodmint.Leaf.Twice, "keccak256(bytes.concat(keccak256(abi.encode(msg.sender))))")] { if bloodmint.list_for(text, l.0) is .Ok(list) { if !list.members.is_empty() { out.push("${l.1} needs ${blood3.hex(list.root())}") } } }
+    out
+}
+
+fn tell(title: str, all: Vec<Gap>) needs { std.sys.Stdio } {
+    if all.is_empty() { return }
+    say("\n$title")
+    for g in all { say("  - ${g.why}"); for m in g.maybe { say("      $m") } }
+}
+
+fn run(a: Asked) needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { blood3.kit.Problem } {
+    let there = may_write(a.force)?
+    let d = bloodmint.drop()
+    let chain = d.chain.clone()
+    for r in chain.rpcs() { if !blood3.kit.is_web_address(r) { fail blood3.kit.Problem { msg: "the RPC in drop.blood must be a full https:// address" } } }
+    say("Looking at ${a.at} on ${plain(chain.name)} (${chain.id})")
+    let text = ""
+    if a.abi.is_empty() {
+        let code = code_behind(chain, a.at)?
+        if code != a.at { say("  it's a proxy, and its code is at $code") }
+        text = published(chain, code)?
+    } else { text = blood3.kit.read_text(a.abi)? }
+    let .Some(c) = clean(text) else { fail blood3.kit.Problem { msg: "that isn't an ABI" } }
+    if c.dropped > 0 { say("  left out ${c.dropped} parts of the ABI that Blood has no name for") }
+    if !is_721(functions(c)) { fail blood3.kit.Problem { msg: "this isn't an ERC-721: it has no ownerOf(uint256) and tokenURI(uint256). The page only mints those. Nothing was written" } }
+
+    // Two structs with one name can't be in one file. The page needs none of the functions that take them.
+    let simple = false
+    let abi = blood3.bind(rewrite(c, false), "bloodmint.abi", "your contract's ABI") catch { blood3.CannotBind { .. } => { simple = true; "" } }
+    if simple { abi = blood3.bind(rewrite(c, true), "bloodmint.abi", "your contract's ABI") catch { blood3.CannotBind { why } => fail blood3.kit.Problem { msg: plain(why) } } }
+    let r = work_out(c, simple)
+    let files: Vec<File> = []
+    if r.kind == .Own {
+        say("\nFound")
+        if r.mint is .Some(m) { say("  ${pad("minting")}${m.item.line()}") }
+        if r.free { say("  ${pad("price")}free: minting takes no coins") }
+        let held = r.price.clone(); r.price = check_number(chain, a.at, mut r, "price", move held, true)
+        held = r.supply.clone(); r.supply = check_number(chain, a.at, mut r, "supply", move held, false)
+        held = r.minted.clone(); r.minted = check_number(chain, a.at, mut r, "minted", move held, false)
+        held = r.per_wallet.clone(); r.per_wallet = check_number(chain, a.at, mut r, "per wallet", move held, false)
+        held = r.per_mint.clone(); r.per_mint = check_number(chain, a.at, mut r, "per transaction", move held, false)
+        held = r.paused.clone(); r.paused = check_flag(chain, a.at, mut r, "paused", move held)
+        held = r.active.clone(); r.active = check_flag(chain, a.at, mut r, "open", move held)
+        held = r.opens.clone(); r.opens = check_number(chain, a.at, mut r, "opens", move held, false)
+        held = r.closes.clone(); r.closes = check_number(chain, a.at, mut r, "closes", move held, false)
+        if r.list_mint is .Some(m) { say("  ${pad("allowlist")}${m.item.line()}"); held = r.list_price.clone(); let few = check_number(chain, a.at, mut r, "allowlist price", move held, false); if few is .None { r.list_mint = .None } }
+        ask_around(chain, a.at, mut r)
+        files = own(r, abi)
+    } else {
+        say(match r.kind { .Ours => "\nIt's the sample contract.", .SeaDrop => "\nIt's an OpenSea drop.", _ => "\nIt's the HashLips contract." })
+        if r.kind == .SeaDrop { sea_state(chain, a.at) }
+        files = ready(r.kind)
+    }
+
+    tell("Finish these in contract.blood. Until then the page shows, but won't mint:", r.todo)
+    tell("Worth a look:", r.look)
+    if there && !a.force {
+        say("\nWrite over ${if r.kind == .Own { "contract.blood, owner/contract.blood and abi/abi.blood" } else { "contract.blood and owner/contract.blood" }}? [y/N]")
+        if !said_yes() { say("Nothing was written."); return }
+    }
+    for f in files { save(f)? }
+    say("\nWrote")
+    for f in files { say("  ${f.path}") }
+    if blood3.Address.parse(d.contract) != .Some(a.at) { say("\nPut this in drop.blood:\n  contract: \"${a.at}\",") }
+    say("\nThen run `blood check`, look at the page with `blood run -- serve`, and try a mint on a testnet before the real one.")
+}
+
+/// What OpenSea's contract has on file for this token.
+fn sea_state(chain: blood3.Chain, at: blood3.Address) needs { http.Client, std.sys.Stdio } {
+    let sea = bloodmint.known.SeaDrop {}
+    match call(chain, sea.at().get_public_drop(at)) {
+        .Yes { v } => if v.end_time == 0 { say("  Its public phase isn't set up yet. The owner page can do that, or OpenSea's.") } else { say("  ${pad("price")}${blood3.format_ether(v.mint_price)} ${plain(chain.symbol)}\n  ${pad("per wallet")}${v.max_total_mintable_by_wallet}\n  ${pad("fee")}${blood3.format_units(uint.U256.from_u64(v.fee_bps), 2)}%") },
+        .Refused => say("  There's no SeaDrop at ${sea.sea} on this chain. Write the right address in contract.blood: known.SeaDrop { sea: \"0x...\" }"),
+        .Unreached => {},
+    }
+    say("  If part of it is an allowlist made on OpenSea's site, those people mint there. contracts-known/seadrop.blood says more.")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, tls.Unaudited, http.DnsLookup } {
+        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            let .Some(a) = read_args(std.os.args()) else { say(USAGE); return 2 }
+            try {
+                run(a)?
+                0
+            } catch { blood3.kit.Problem { msg } => { say("connect: $msg"); 1 } }
+        }
+    }
+}

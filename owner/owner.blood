@@ -40,9 +40,9 @@ fn whole(s: str) -> Option<uint.U256> { blood3.parse_units(s, 0) }
 fn person(s: str) -> Option<blood3.Address> { blood3.Address.parse(s) }
 
 /// `2.5` percent as the contract wants it: 250.
-fn hundredths(s: str) -> Option<uint.U256> {
+fn hundredths(s: str, most: u64 = 10_000) -> Option<uint.U256> {
     let .Some(n) = blood3.parse_units(s, 2) else { return .None }
-    if n > uint.U256.from_u64(10_000) { .None } else { .Some(n) }
+    if n > uint.U256.from_u64(most) { .None } else { .Some(n) }
 }
 
 /// The hash in provenance.txt, with or without 0x. Empty is no hash.
@@ -70,6 +70,9 @@ fn file(s: str) -> Option<str> {
 
 fn percent(n: uint.U256) -> str { blood3.format_units(n, 2) }
 
+/// Whether an address always gives the same file. On IPFS and Arweave it does. Anywhere else, whoever runs the server decides.
+fn stays(address: str) -> bool { address.starts_with("ipfs://") || address.starts_with("ar://") }
+
 // The contract.
 
 /// Where the contract is, if there is one.
@@ -79,46 +82,11 @@ fn Owner.at(p: Owner) -> Option<blood3.Address> {
     if d.is_demo() { .None } else { blood3.Address.parse(d.contract) }
 }
 
-/// What the contract says now.
-struct Facts {
-    owner: blood3.Address,
-    phase: u64,
-    price: uint.U256,
-    list_price: uint.U256,
-    root: Vec<u8>,
-    supply: uint.U256,
-    minted: uint.U256,
-    /// Where collection.json is, which is in the metadata folder.
-    about: str,
-    locked: bool,
-    royalty: uint.U256,
-    royalty_to: blood3.Address,
-    holds: uint.U256,
-}
-
-fn facts(mut link: blood3.Link, at: blood3.Address) -> Option<Facts> {
-    let nft = bloodmint.nft.at(at)
-    let owner = link.get(nft.owner())
-    let phase = link.get(nft.phase())
-    let price = link.get(nft.price())
-    let list_price = link.get(nft.allowlist_price())
-    let root = link.get(nft.merkle_root())
-    let supply = link.get(nft.max_supply())
-    let minted = link.get(nft.total_supply())
-    let about = link.get(nft.contract_uri())
-    let locked = link.get(nft.metadata_locked())
-    let royalty = link.get(nft.royalty_info(uint.U256.from_u64(1), uint.U256.from_u64(10_000)))
-    let holds = link.balance(at)
-    let (.Some(o), .Some(ph), .Some(pr), .Some(lp), .Some(r), .Some(s), .Some(m)) = (owner, phase, price, list_price, root, supply, minted) else { return .None }
-    let (.Some(a), .Some(l), .Some(y), .Some(h)) = (about, locked, royalty, holds) else { return .None }
-    .Some(Facts { owner: o, phase: ph, price: pr, list_price: lp, root: r, supply: s, minted: m, about: a, locked: l, royalty: y.amount, royalty_to: y.receiver, holds: h })
-}
-
 fn is_blank(b: Vec<u8>) -> bool { for x in b { if x != 0 { return false } }; true }
 
 /// The addresses in allowlist.txt.
 fn Owner.names(mut p: Owner, mut link: blood3.Link) -> Option<blood3.Allowlist> {
-    if p.list is .None { if link.file("allowlist.txt") is .Some(text) { if blood3.Allowlist.parse(text) is .Ok(list) { p.list = .Some(list.clone()) } } }
+    if p.list is .None { if link.file("allowlist.txt") is .Some(text) { if bloodmint.ask_list(text) is .Ok(list) { p.list = .Some(list.clone()) } } }
     p.list.clone()
 }
 
@@ -133,45 +101,83 @@ fn Owner.launch(mut p: Owner, mut link: blood3.Link) -> Result<blood3.Write, str
     if supply.is_zero() || limit.is_zero() { return .Err("The supply and the limit have to be 1 or more.") }
     let .Some(price) = coins(p.text("price")) else { return .Err("Set a price. Write 0 if it's free.") }
     let .Some(list_price) = coins(p.text("list_price", p.text("price"))) else { return .Err("The allowlist price isn't a number.") }
-    let .Some(royalty) = hundredths(p.text("royalty", "5")) else { return .Err("The royalty goes from 0 to 100.") }
+    let .Some(royalty) = hundredths(p.text("royalty", "5"), MOST_ROYALTY) else { return .Err("The royalty goes from 0 to ${MOST_ROYALTY / 100}.") }
     let .Some(proof) = hash(p.text("provenance")) else { return .Err("The provenance hash should be 64 letters and numbers.") }
     let .Some(list) = p.names(mut link) else { return .Err("") }
     let .Some(me) = link.account() else { return .Err("Connect the wallet that will own the collection.") }
     if p.code.is_empty() { return .Err("") }
-    .Ok(bloodmint.nft.deploy(p.code.clone(), bloodmint.nft.Setup {
-        name, symbol, max_supply: supply, max_per_wallet: limit, provenance: proof, owner: me, price, allowlist_price: list_price,
-        merkle_root: list.root().to_vec(), royalty_to: me, royalty,
-    }))
+    .Ok(bloodmint.known.Ours.launch(p.code, Plan { name, symbol, supply, limit, proof, owner: me, price, list_price, root: list.root().to_vec(), royalty }))
 }
 
-/// The transaction behind a button, if what was typed makes sense.
-fn Owner.order(mut p: Owner, mut link: blood3.Link, job: str, f: Facts, at: blood3.Address) -> Option<blood3.Write> {
-    let nft = bloodmint.nft.at(at)
+/// What a button asks for, if what was typed makes sense.
+fn Owner.job_for(mut p: Owner, mut link: blood3.Link, job: str, f: Facts) -> Option<Job> {
     match job {
-        "close" => .Some(nft.set_phase(0)),
-        "list" => .Some(nft.set_phase(1)),
-        "everyone" => .Some(nft.set_phase(2)),
+        "close" => .Some(.Close),
+        "list" => .Some(.OpenList),
+        "everyone" => .Some(.OpenAll),
         "prices" => {
-            let (.Some(all), .Some(few)) = (coins(p.text("price", blood3.format_ether(f.price))), coins(p.text("list_price", blood3.format_ether(f.list_price)))) else { return .None }
-            .Some(nft.set_prices(all, few))
+            let now = f.price ?? uint.U256.ZERO
+            let .Some(all) = coins(p.text("price", blood3.format_ether(now))) else { return .None }
+            if !can().list_price { return .Some(.Prices { all, few: all }) }
+            let .Some(less) = coins(p.text("list_price", blood3.format_ether(f.list_price ?? uint.U256.ZERO))) else { return .None }
+            .Some(.Prices { all, few: less })
         },
-        "names" => { let .Some(list) = p.names(mut link) else { return .None }; .Some(nft.set_merkle_root(list.root().to_vec())) },
-        "art" => { let .Some(to) = folder(p.text("art")) else { return .None }; .Some(nft.set_base_uri(to)) },
-        "hidden" => { let .Some(to) = file(p.text("hidden")) else { return .None }; .Some(nft.set_hidden_uri(to)) },
-        "lock" => .Some(nft.lock_metadata()),
+        "few" => { let .Some(few) = coins(p.text("list_price", blood3.format_ether(f.list_price ?? uint.U256.ZERO))) else { return .None }; .Some(.FewPrice { few }) },
+        "limit" => { let .Some(n) = whole(p.text("limit", "${f.per_wallet ?? uint.U256.ZERO}")) else { return .None }; .Some(.Limit { n }) },
+        "supply" => { let .Some(n) = whole(p.text("supply", "${f.supply ?? uint.U256.ZERO}")) else { return .None }; if n < (f.minted ?? uint.U256.ZERO) { return .None }; .Some(.Supply { n }) },
+        "names" => { let .Some(list) = p.names(mut link) else { return .None }; .Some(.Names { root: list.root().to_vec() }) },
+        "art" => { let .Some(to) = folder(p.text("art")) else { return .None }; .Some(.Art { folder: to.clone() }) },
+        "hidden" => { let .Some(to) = file(p.text("hidden")) else { return .None }; .Some(.Hidden { file: to.clone() }) },
+        "reveal" => .Some(.Reveal),
+        "lock" => if stays(f.pieces) { .Some(.Lock) } else { .None },
         "royalty" => {
-            let (.Some(n), .Some(to)) = (hundredths(p.text("royalty", percent(f.royalty))), person(p.text("royalty_to", "${f.royalty_to}"))) else { return .None }
+            let (share, who) = f.royalty ?? (uint.U256.ZERO, blood3.ZERO_ADDRESS)
+            let (.Some(n), .Some(to)) = (hundredths(p.text("royalty", percent(share)), most_royalty()), person(p.text("royalty_to", "${or_owner(who, f)}"))) else { return .None }
             if !n.is_zero() && to == blood3.ZERO_ADDRESS { return .None }
-            .Some(nft.set_royalty(to, n))
+            .Some(.Royalty { to, hundredths: n })
         },
         "reserve" => {
             let (.Some(n), .Some(to)) = (whole(p.text("count")), person(p.text("reserve_to", "${f.owner}"))) else { return .None }
-            if n.is_zero() || n > uint.U256.from_u64(100) || n > f.supply.saturating_sub(f.minted) { return .None }
-            .Some(nft.reserve(to, n))
+            if n.is_zero() || n > uint.U256.from_u64(100) { return .None }
+            if f.supply is .Some(all) { if n > all.saturating_sub(f.minted ?? uint.U256.ZERO) { return .None } }
+            .Some(.Reserve { to, n })
         },
-        "withdraw" => { let .Some(to) = person(p.text("withdraw_to", "${f.owner}")) else { return .None }; if f.holds.is_zero() || to == blood3.ZERO_ADDRESS { return .None }; .Some(nft.withdraw(to)) },
+        "withdraw" => { let .Some(to) = person(p.text("withdraw_to", "${f.owner}")) else { return .None }; if f.holds.is_zero() || to == blood3.ZERO_ADDRESS { return .None }; .Some(.Withdraw { to }) },
+        "payout" => { let .Some(to) = person(p.text("payout", "${or_owner(f.payout ?? f.owner, f)}")) else { return .None }; if to == blood3.ZERO_ADDRESS { return .None }; .Some(.Payout { to }) },
         _ => .None,
     }
+}
+
+/// What a box starts with when the contract has no address yet. The box and the button have to agree on it.
+fn or_owner(a: blood3.Address, f: Facts) -> blood3.Address { if a == blood3.ZERO_ADDRESS { f.owner } else { a } }
+
+/// What the button says the second time, for anything that can't be taken back or gives pieces away. Empty for the rest.
+fn Owner.question(mut p: Owner, mut link: blood3.Link, job: str, f: Facts) -> str {
+    let none: Option<uint.U256> = .Some(uint.U256.ZERO)
+    match job {
+        "lock" => return "Yes, lock it. This can't be undone",
+        "reveal" => return "Yes, reveal it now",
+        "everyone" => return if f.price == none { "Yes, open it for free" } else { "" },
+        "list" => return if f.list_price == none { "Yes, open it for free" } else { "" },
+        "art" => { let to = folder(p.text("art")); if to is .Some(t) { if !proof_print(mut link, t, f.supply).0 { return "Yes, use it without checking" } }; return "" },
+        _ => {},
+    }
+    let .Some(j) = p.job_for(mut link, job, f) else { return "" }
+    match j {
+        .Withdraw { to } => if can().withdraw_to && to != f.owner { "Yes, send all of it to ${to.short()}" } else { "" },
+        .Payout { to } => if to != f.owner && f.payout != .Some(to) { "Yes, pay every sale to ${to.short()}" } else { "" },
+        .Reserve { to, n } => "Yes, mint $n to ${to.short()}",
+        .Supply { n } => if f.supply is .Some(all) { if n < all { "Yes, cut it to $n" } else { "" } } else { "" },
+        .Prices { all, few } => if f.open == .Everyone && all.is_zero() && f.price != none || f.open == .List && can().list_price && few.is_zero() && f.list_price != none { "Yes, make it free" } else { "" },
+        .FewPrice { few } => if f.open == .List && few.is_zero() && f.list_price != none { "Yes, make it free" } else { "" },
+        _ => "",
+    }
+}
+
+/// The transaction behind a button.
+fn Owner.order(mut p: Owner, mut link: blood3.Link, job: str, f: Facts, at: blood3.Address) -> Option<blood3.Write> {
+    let .Some(j) = p.job_for(mut link, job, f) else { return .None }
+    act_on(mut link, at, f, j)
 }
 
 // What it looks like.
@@ -191,6 +197,9 @@ fn receipt(chain: blood3.Chain, hash: str) -> html.Html {
     html" <a href='${chain.tx_page(hash)}' target='_blank' rel='noopener noreferrer'>View transaction</a>"
 }
 
+/// A button's words: `again` once it has been pressed and is asking.
+fn said(p: Owner, again: str, job: str, label: str) -> str { if p.sure == job && !again.is_empty() { again.clone() } else { label.clone() } }
+
 /// How the last thing from this part of the page went.
 fn news(p: Owner, link: blood3.Link, jobs: Vec<str>) -> html.Html {
     let mine = false
@@ -208,17 +217,7 @@ fn news(p: Owner, link: blood3.Link, jobs: Vec<str>) -> html.Html {
 }
 
 fn trouble(link: blood3.Link) -> str {
-    if link.failure() is .Some(.Refused { data }) {
-        if bloodmint.nft.reason(data.clone()) is .Some(r) {
-            match r {
-                .Locked => return "The metadata is locked, so it can't change.",
-                .NothingToLock => return "Set the metadata folder before you lock it.",
-                .SoldOut => return "There aren't that many pieces left.",
-                .OwnableUnauthorizedAccount { .. } => return "This wallet isn't the owner.",
-                _ => {},
-            }
-        }
-    }
+    if link.failure() is .Some(.Refused { data }) { if refusal(data) is .Some(words) { return words.clone() } }
     link.why()
 }
 
@@ -236,7 +235,7 @@ fn wallet(p: Owner, link: blood3.Link, f: Option<Facts>) -> html.Html {
     }
     let off = html"<p><span title='$me'>${me.short()}</span> <button type='button' class='plain' data-on='disconnect' data-forget>Disconnect</button></p>"
     if link.on_right_chain() == .Some(false) { return html"<button type='button' class='press' data-on='switch'>Switch to ${chain.name}</button>$off" }
-    if f is .Some(now) { if now.owner != me { return html"<p><b>This wallet isn't the owner.</b> Connect ${now.owner.short()} to change anything.</p>$off" } }
+    if f is .Some(now) { if now.owner != me { if now.owner == blood3.ZERO_ADDRESS { return html"<p><b>This contract doesn't name an owner.</b> This page can only show it.</p>$off" }; return html"<p><b>This wallet isn't the owner.</b> Connect ${now.owner.short()} to change anything.</p>$off" } }
     off
 }
 
@@ -262,11 +261,14 @@ ${part("Deploy", html"<p>One transaction on ${d.chain.name}. Minting stays close
 }
 
 /// Whether the first and last piece can be found in a folder.
-fn proof_print(mut link: blood3.Link, to: str, supply: uint.U256) -> (bool, html.Html) {
+fn proof_print(mut link: blood3.Link, to: str, supply: Option<uint.U256>) -> (bool, html.Html) {
     let ways = bloodmint.drop().gateways
-    let first = link.piece_from("${to}1.json", ways)
-    let last = link.piece_from("${to}${"$supply"}.json", ways)
-    let (.Some(a), .Some(b)) = (first, last) else { return (false, html"<p>Looking for 1.json and ${"$supply"}.json in there. A new upload can take a few minutes.</p>") }
+    let (low, tail) = (first(), ending())
+    // An open edition has no last piece.
+    let high = if supply is .Some(n) { bloodmint.newest_of(n, low) ?? uint.U256.from_u64(low) } else { uint.U256.from_u64(low) }
+    let first = link.piece_from("$to$low$tail", ways)
+    let last = link.piece_from("$to${"$high"}$tail", ways)
+    let (.Some(a), .Some(b)) = (first, last) else { return (false, html"<p>Looking for ${"$low$tail"} and ${"$high"}$tail in there. A new upload can take a few minutes.</p>") }
     if a.image.contains("REPLACE_ME") { return (false, html"<p>These files still say REPLACE_ME where the art's address goes. In BloodLips, run the metadata command and upload the folder again.</p>") }
     (true, html"<div class='prints'><figure>${a.picture()}<figcaption>${a.name}</figcaption></figure><figure>${b.picture()}<figcaption>${b.name}</figcaption></figure></div>")
 }
@@ -281,43 +283,100 @@ fn run_view(mut p: Owner, mut link: blood3.Link, f: Facts, at: blood3.Address) -
         tell = part("Save this first", html"<p>Put these two lines in drop.blood, in place of the ones there. Then your mint page uses this contract.</p>", html"<pre>contract: \"${c.at}\",\nfirst_block: ${c.block},</pre>")
     } }
 
+    let able = can()
+    let out = tell
+    let again = if p.sure.is_empty() { "" } else { let job = p.sure.clone(); p.question(mut link, job, f) }
+
     // The sale.
-    let listed = !is_blank(f.root)
-    let warn = if f.phase != 2 && f.price.is_zero() { html"<p><b>The price is 0, so everyone would mint for free.</b></p>" } else { html.Html.empty() }
-    let sure = if p.sure == "everyone" { "Yes, open it for free" } else { "Open to everyone" }
+    let listed = has_list(f)
+    let free = if f.price is .Some(n) { n.is_zero() } else { false }
+    let warn = if f.open != .Everyone && free && able.open { html"<p><b>The price is 0, so everyone would mint for free.</b></p>" } else { html.Html.empty() }
     let buttons = html.Html.empty()
-    if f.phase != 1 { buttons = act(p, link, "list", "Open to the allowlist", mine && listed) }
-    if f.phase != 2 { buttons = html"$buttons${act(p, link, "everyone", sure, mine)}" }
-    if f.phase != 0 { buttons = html"$buttons${act(p, link, "close", "Close", mine)}" }
-    let state = match f.phase { 0 => "Minting is closed.", 1 => "The allowlist can mint.", _ => "Everyone can mint." }
-    let sale = part("Sale", html"<p>$state</p>", html"<div class='row'>$buttons</div>$warn${news(p, link, ["list", "everyone", "close"])}")
+    if f.open != .List && able.open_list { buttons = act(p, link, "list", said(p, again, "list", "Open to the allowlist"), mine && listed && p.order(mut link, "list", f, at) is .Some(_)) }
+    if f.open != .Everyone && able.open { buttons = html"$buttons${act(p, link, "everyone", said(p, again, "everyone", "Open to everyone"), mine && f.wait.is_empty())}" }
+    if (f.open == .List || f.open == .Everyone) && able.close { buttons = html"$buttons${act(p, link, "close", "Close", mine && p.order(mut link, "close", f, at) is .Some(_))}" }
+    let state = match f.open { .Nobody => "Minting is closed.", .List => "The allowlist can mint.", .Everyone => "Everyone can mint.", .Over => "The sale is over." }
+    let word = if f.wait.is_empty() { f.also.clone() } else { f.wait.clone() }
+    let wait = if word.is_empty() || f.open == .Everyone { html.Html.empty() } else { html"<p>$word</p>" }
+    let row = if able.open || able.close || able.open_list { html"<div class='row'>$buttons</div>" } else { html"<p>This contract has no switch this page can press.</p>" }
+    out = html"$out${part("Sale", html"<p>$state</p>", html"$row$wait$warn${news(p, link, ["list", "everyone", "close"])}")}"
 
-    let prices = part("Prices", html"<p>In $coin, for one piece.</p>", html"<div class='fields'>${box(p, "price", "Everyone pays", blood3.format_ether(f.price))}${box(p, "list_price", "Allowlist pays", blood3.format_ether(f.list_price))}</div>${act(p, link, "prices", "Save prices", mine && p.order(mut link, "prices", f, at) is .Some(_))}${news(p, link, ["prices"])}")
+    if able.price || able.few_price {
+        let all = if able.price { box(p, "price", "Everyone pays", blood3.format_ether(f.price ?? uint.U256.ZERO)) } else { html.Html.empty() }
+        let few = if able.list_price || able.few_price { box(p, "list_price", "Allowlist pays", blood3.format_ether(f.list_price ?? uint.U256.ZERO)) } else { html.Html.empty() }
+        let save = if able.price { act(p, link, "prices", said(p, again, "prices", if able.few_price { "Save the public price" } else { "Save prices" }), mine && p.order(mut link, "prices", f, at) is .Some(_)) } else { html.Html.empty() }
+        let save_few = if able.few_price { act(p, link, "few", said(p, again, "few", "Save the allowlist price"), mine && p.order(mut link, "few", f, at) is .Some(_)) } else { html.Html.empty() }
+        out = html"$out${part("Prices", html"<p>In $coin, for one piece.</p>", html"<div class='fields'>$all$few</div>$save$save_few${news(p, link, ["prices", "few"])}")}"
+    }
 
-    let names = p.names(mut link)
-    let count: u64 = if names is .Some(l) { l.members.len() } else { 0 }
-    let same = if names is .Some(l) { l.root().to_vec() == f.root || l.members.is_empty() && !listed } else { true }
-    let list_words = if same && count == 0 { "There's no allowlist. Put one address per line in allowlist.txt, and start this page again." } else if same { "The contract has the $count addresses in allowlist.txt." } else { "allowlist.txt has changed: it has $count addresses now. Publish your mint page again too, because it carries the same file." }
-    let list = part("Allowlist", html"<p>$list_words</p>", html"${if same { html.Html.empty() } else { act(p, link, "names", "Use this list", mine) }}${news(p, link, ["names"])}")
+    if able.supply || able.limit {
+        let supply = if able.supply { box(p, "supply", "Pieces", "${f.supply ?? uint.U256.ZERO}") } else { html.Html.empty() }
+        let limit = if able.limit { box(p, "limit", "Most per wallet", "${f.per_wallet ?? uint.U256.ZERO}") } else { html.Html.empty() }
+        let save_supply = if able.supply { act(p, link, "supply", said(p, again, "supply", "Save the supply"), mine && p.order(mut link, "supply", f, at) is .Some(_)) } else { html.Html.empty() }
+        let save_limit = if able.limit { act(p, link, "limit", "Save the limit", mine && p.order(mut link, "limit", f, at) is .Some(_)) } else { html.Html.empty() }
+        out = html"$out${part("Limits", html"<p>How many there are, and how many one wallet can mint.</p>", html"<div class='fields'>$supply$limit</div><div class='row'>$save_supply$save_limit</div>${news(p, link, ["supply", "limit"])}")}"
+    }
 
-    // The art.
-    let at_now = f.about.replace("collection.json", "")
+    if able.names {
+        let names = p.names(mut link)
+        let count: u64 = if names is .Some(l) { l.members.len() } else { 0 }
+        let root = f.root ?? []
+        let same = if names is .Some(l) { l.root().to_vec() == root || l.members.is_empty() && !listed } else { true }
+        let list_words = if same && count == 0 { "There's no allowlist. Put one address per line in allowlist.txt, and start this page again." } else if same { "The contract has the $count addresses in allowlist.txt." } else { "allowlist.txt has changed: it has $count addresses now. Publish your mint page again too, because it carries the same file." }
+        out = html"$out${part("Allowlist", html"<p>$list_words</p>", html"${if same { html.Html.empty() } else { act(p, link, "names", "Use this list", mine) }}${news(p, link, ["names"])}")}"
+    }
+
+    if able.art || able.hidden || able.reveal || able.lock { out = html"$out${art_part(mut p, mut link, f, at, able, mine)}" }
+
+    if able.royalty {
+        let (share, who) = f.royalty ?? (uint.U256.ZERO, blood3.ZERO_ADDRESS)
+        let high = if hundredths(p.text("royalty", percent(share)), most_royalty()) is .None { html"<p>The royalty goes from 0 to ${most_royalty() / 100}.</p>" } else { html.Html.empty() }
+        out = html"$out${part("Royalty", html"<p>What marketplaces are asked to pay you on each resale. They decide whether to.</p>", html"<div class='fields'>${box(p, "royalty", "Percent", percent(share))}${box(p, "royalty_to", "Goes to", "${or_owner(who, f)}", "", true)}</div>$high${act(p, link, "royalty", "Save royalty", mine && p.order(mut link, "royalty", f, at) is .Some(_))}${news(p, link, ["royalty"])}")}"
+    }
+    if able.reserve {
+        let left = if f.supply is .Some(all) { "${blood3.grouped(all.saturating_sub(f.minted ?? uint.U256.ZERO))} left, and up" } else { "Up" }
+        let to = if able.reserve_to { box(p, "reserve_to", "Goes to", "${f.owner}", "", true) } else { html.Html.empty() }
+        let whom = if able.reserve_to { "for yourself or someone else" } else { "for yourself" }
+        out = html"$out${part("Keep some back", html"<p>Mint pieces for free, $whom. $left to 100 at a time.</p>", html"<div class='fields'>${box(p, "count", "How many", "", "10")}$to</div>${act(p, link, "reserve", said(p, again, "reserve", "Mint them"), mine && p.order(mut link, "reserve", f, at) is .Some(_))}${news(p, link, ["reserve"])}")}"
+    }
+    if able.withdraw {
+        let to = if able.withdraw_to { html"<div class='fields'>${box(p, "withdraw_to", "Send all of it to", "${f.owner}", "", true)}</div>" } else { html"<p>The contract decides where it goes. Your wallet may not show that, so look at its source.</p>" }
+        out = html"$out${part("Money", html"<p>The contract holds <b>${blood3.format_ether(f.holds)} $coin</b>.</p>", html"$to${act(p, link, "withdraw", said(p, again, "withdraw", "Withdraw"), mine && p.order(mut link, "withdraw", f, at) is .Some(_))}${news(p, link, ["withdraw"])}")}"
+    }
+    if able.payout {
+        let now = f.payout ?? blood3.ZERO_ADDRESS
+        let words = if now == blood3.ZERO_ADDRESS { "Each sale pays out right away. Say where to before you open." } else { "Each sale pays out right away, so there's nothing to withdraw." }
+        out = html"$out${part("Money", html"<p>$words</p>", html"<div class='fields'>${box(p, "payout", "Goes to", "${or_owner(now, f)}", "", true)}</div>${act(p, link, "payout", said(p, again, "payout", "Save address"), mine && p.order(mut link, "payout", f, at) is .Some(_))}${news(p, link, ["payout"])}")}"
+    }
+    out
+}
+
+fn has_list(f: Facts) -> bool { if f.root is .Some(r) { !is_blank(r) } else { false } }
+
+/// The reveal, the stand-in before it, and the lock after it.
+fn art_part(mut p: Owner, mut link: blood3.Link, f: Facts, at: blood3.Address, able: Can, mine: bool) -> html.Html {
+    let at_now = f.folder ?? ""
+    let out = f.revealed ?? !at_now.is_empty()
     let typed = folder(p.text("art"))
     let (found, shown) = if typed is .Some(to) { proof_print(mut link, to, f.supply) } else { (false, if p.text("art").is_empty() { html.Html.empty() } else { html"<p>That should be the folder's address, such as ipfs://bafy.../</p>" }) }
-    let label = if p.sure == "art" { "Yes, use it without checking" } else if at_now.is_empty() { "Reveal the art" } else { "Change the folder" }
-    let now = if f.about.is_empty() { html"<p>The art is hidden. Give the contract your metadata folder to reveal it.</p>" } else { html"<p>Revealed, from <span class='long'>$at_now</span></p>" }
-    let art_body = if f.locked { html"<p>Locked for good. Nobody can change it, and neither can you.</p>" } else {
-        let lock = if at_now.is_empty() { html.Html.empty() } else { html"<div class='row'>${act(p, link, "lock", if p.sure == "lock" { "Yes, lock it. This can't be undone" } else { "Lock the art" }, mine)}</div>" }
-        let hide = if at_now.is_empty() { html"<div class='fields'>${box(p, "hidden", "Until then, one file for every piece", "", "ipfs://bafy.../hidden.json", true)}</div>${act(p, link, "hidden", "Use this file", mine && p.order(mut link, "hidden", f, at) is .Some(_))}" } else { html.Html.empty() }
-        html"<div class='fields'>${box(p, "art", "Metadata folder, from BloodLips' build/json", "", "ipfs://bafy.../", true)}</div>$shown${act(p, link, "art", label, mine && p.order(mut link, "art", f, at) is .Some(_))}$hide$lock"
+    let label = if p.sure == "art" { "Yes, use it without checking" } else if out { "Change the folder" } else if f.folder is .Some(_) { "Reveal the art" } else { "Set the folder" }
+    let now = if out && !at_now.is_empty() { html"<p>Revealed, from <span class='long'>$at_now</span></p>" }
+        else if f.folder is .Some(_) && f.revealed is .None { html"<p>The art is hidden. Give the contract your metadata folder to reveal it.</p>" }
+        else { match f.revealed {
+            .Some(true) => html"<p>The art is revealed.</p>",
+            .Some(false) => html"<p>The art is hidden. Set the folder first, then reveal it.</p>",
+            .None => html"<p>Where the metadata is. This contract doesn't say what's set now.</p>",
+        } }
+    // A lock on an address is worth nothing when the files behind it can change.
+    let loose = if f.pieces.is_empty() && able.lock && !f.locked { html"<p>This page can't tell where the pieces' files are until one is minted, so it doesn't offer to lock them.</p>" } else if f.pieces.is_empty() || stays(f.pieces) { html.Html.empty() } else { html"<p>These files are on someone's server, and whoever runs it can still swap them. Put the folder on IPFS or Arweave if you want to lock the art.</p>" }
+    let body = if f.locked { html"<p>Locked for good. The address of the pieces' files can't change, not even by you. The collection's own file still can.</p>$loose" } else {
+        let lock = if !out || !able.lock { html.Html.empty() } else if !stays(f.pieces) { loose } else { html"<p>Locking fixes the address of the pieces' files. The collection's own file can still change.</p><div class='row'>${act(p, link, "lock", if p.sure == "lock" { "Yes, lock it. This can't be undone" } else { "Lock the art" }, mine)}</div>" }
+        let show = if able.reveal && f.revealed == .Some(false) { html"<div class='row'>${act(p, link, "reveal", if p.sure == "reveal" { "Yes, reveal it now" } else { "Reveal the art" }, mine)}</div>" } else { html.Html.empty() }
+        let hide = if out || !able.hidden { html.Html.empty() } else { html"<div class='fields'>${box(p, "hidden", "Until then, one file for every piece", "", "ipfs://bafy.../hidden.json", true)}</div>${act(p, link, "hidden", "Use this file", mine && p.order(mut link, "hidden", f, at) is .Some(_))}" }
+        let pick = if able.art { html"<div class='fields'>${box(p, "art", "Metadata folder, from BloodLips' build/json", "", "ipfs://bafy.../", true)}</div>$shown${act(p, link, "art", label, mine && p.order(mut link, "art", f, at) is .Some(_))}" } else { html.Html.empty() }
+        html"$pick$show$hide$lock"
     }
-    let art = part("Art", now, html"$art_body${news(p, link, ["art", "hidden", "lock"])}")
-
-    let royalty = part("Royalty", html"<p>What marketplaces are asked to pay you on each resale. They decide whether to.</p>", html"<div class='fields'>${box(p, "royalty", "Percent", percent(f.royalty))}${box(p, "royalty_to", "Goes to", if f.royalty_to == blood3.ZERO_ADDRESS { "${f.owner}" } else { "${f.royalty_to}" }, "", true)}</div>${act(p, link, "royalty", "Save royalty", mine && p.order(mut link, "royalty", f, at) is .Some(_))}${news(p, link, ["royalty"])}")
-    let left = f.supply.saturating_sub(f.minted)
-    let reserve = part("Keep some back", html"<p>Mint pieces for free, for yourself or someone else. ${blood3.grouped(left)} left, and up to 100 at a time.</p>", html"<div class='fields'>${box(p, "count", "How many", "", "10")}${box(p, "reserve_to", "Goes to", "${f.owner}", "", true)}</div>${act(p, link, "reserve", "Mint them", mine && p.order(mut link, "reserve", f, at) is .Some(_))}${news(p, link, ["reserve"])}")
-    let money = part("Money", html"<p>The contract holds <b>${blood3.format_ether(f.holds)} $coin</b>.</p>", html"<div class='fields'>${box(p, "withdraw_to", "Send all of it to", "${f.owner}", "", true)}</div>${act(p, link, "withdraw", "Withdraw", mine && p.order(mut link, "withdraw", f, at) is .Some(_))}${news(p, link, ["withdraw"])}")
-    html"$tell$sale$prices$list$art$royalty$reserve$money"
+    part("Art", now, html"$body${news(p, link, ["art", "hidden", "reveal", "lock"])}")
 }
 
 impl blood3.Page for Owner {
@@ -331,13 +390,18 @@ impl blood3.Page for Owner {
         if at is .Some(a) {
             let where = if d.chain.explorer.is_empty() { html"${a.short()}" } else { html"<a href='${d.chain.address_page(a)}' target='_blank' rel='noopener noreferrer'>${a.short()}</a>" }
             if found is .Some(f) {
-                numbers = html"<dl><div><dt>Contract</dt><dd>$where</dd></div><div><dt>Minted</dt><dd>${blood3.grouped(f.minted)} of ${blood3.grouped(f.supply)}</dd></div><div><dt>Holds</dt><dd>${blood3.format_ether(f.holds)} ${d.chain.symbol}</dd></div></dl>"
+                let of = if f.supply is .Some(all) { " of ${blood3.grouped(all)}" } else { "" }
+                let count = if f.minted is .Some(m) { html"<div><dt>Minted</dt><dd>${blood3.grouped(m)}$of</dd></div>" } else { html.Html.empty() }
+                // A contract that pays out on each sale never holds anything.
+                let holds = if f.payout is .Some(_) { html.Html.empty() } else { html"<div><dt>Holds</dt><dd>${blood3.format_ether(f.holds)} ${d.chain.symbol}</dd></div>" }
+                numbers = html"<dl><div><dt>Contract</dt><dd>$where</dd></div>$count$holds</dl>"
                 body = run_view(mut p, mut link, f, a)
             } else {
                 let words = match link.reads() { .Unreachable => "Can't reach ${d.chain.name} right now.", .WrongContract => "There's no mint contract at $a on ${d.chain.name}.", _ => "Reading the contract." }
                 body = html"<section><div class='about'><p>$words</p></div></section>"
             }
-        } else { body = deploy_view(mut p, mut link) }
+        } else if bloodmint.yours().can().deploy { body = deploy_view(mut p, mut link) }
+        else { body = html"<section><div class='about'><p>contract.blood is set up for a contract that's already on the chain. Put its address in drop.blood, as <b>contract</b>, and start this page again.</p></div></section>" }
         html"""
 <main>
 <header><div class="top"><h1>${d.name}</h1><p>${if at is .Some(_) { "You're running this mint on" } else { "Not on the chain yet. It will go on" }} <b>${d.chain.name}</b>.</p></div>$numbers<img src="art/${d.art[0]}" alt=""><div class="wallet">${wallet(p, link, found)}</div></header>
@@ -364,8 +428,7 @@ impl blood3.Page for Owner {
                 let .Some(at) = p.at() else { return }
                 let .Some(f) = facts(mut link, at) else { return }
                 // Ask twice before anything that can't be taken back.
-                let unseen = job == "art" && { let to = folder(p.text("art")); if to is .Some(t) { !proof_print(mut link, t, f.supply).0 } else { false } }
-                if p.sure != job && (job == "lock" || job == "everyone" && f.price.is_zero() || unseen) { p.sure = job; return }
+                if p.sure != job && !p.question(mut link, job, f).is_empty() { p.sure = job; return }
                 p.sure = ""
                 if p.order(mut link, job, f, at) is .Some(w) { p.job = job; link.send(w) }
             },

@@ -1,0 +1,82 @@
+namespace blood3
+
+// The tight encoding contracts use before hashing, and where a new contract will be.
+
+/// One value with no padding. Inside a list each item takes a whole word, as Solidity does it.
+fn pack_one(k: Kind, v: Value, mut out: Vec<u8>) fails { BadData } {
+    match k {
+        .Tuple { .. } => fail BadData {},
+        .List { of } | .Array { of, .. } => {
+            // Solidity can't pack lists of lists, structs or text.
+            match of[0] { .List { .. } | .Array { .. } | .Tuple { .. } | .Bytes | .Text => fail BadData {}, _ => {} }
+            let items = as_many(v)?
+            if k is .Array { n, .. } { if items.len() != n { fail BadData {} } }
+            for x in items { out.push_bytes(encode([of[0].clone()], [x.clone()])?) }
+        },
+        .Bytes | .Text => out.push_bytes(as_bytes(v)?),
+        _ => {
+            // The value is at one end of its word: text-like at the front, numbers at the back.
+            let word = encode([k.clone()], [v.clone()])?
+            match k {
+                .Fixed { size } => out.push_bytes(word[0..size]),
+                .Uint { bits } | .Int { bits } => out.push_bytes(word[32 - bits / 8..32]),
+                .Address => out.push_bytes(word[12..32]),
+                _ => out.push(word[31]),
+            }
+        },
+    }
+}
+
+/// `abi.encodePacked(values)`. Structs, lists of lists and lists of text are refused, as Solidity refuses them.
+///
+/// Two texts side by side can be split another way and give the same bytes, so don't sign or prove anything
+/// that packs more than one.
+pub fn encode_packed(kinds: Vec<Kind>, values: Vec<Value>) -> Vec<u8> fails { BadData } {
+    if kinds.len() != values.len() { fail BadData {} }
+    let out: Vec<u8> = []
+    for i in 0..kinds.len() { pack_one(kinds[i], values[i], mut out)? }
+    out
+}
+
+/// `keccak256(abi.encodePacked(values))`.
+pub fn hash_packed(kinds: Vec<Kind>, values: Vec<Value>) -> Vec<u8> fails { BadData } { hash(encode_packed(kinds, values)?) }
+
+/// `keccak256(bytes)`.
+pub fn keccak(bytes: [u8]) -> Vec<u8> { hash(bytes) }
+
+fn end_of(h: Vec<u8>) -> Address { Address.from_bytes(h[12..32]) ?? ZERO_ADDRESS }
+
+/// Where a contract made by `from_`'s transaction number `nonce` will be. Not for Abstract, which has its own rule.
+pub fn create_address(from_: Address, nonce: u64) -> Address {
+    let n: Vec<u8> = []
+    for b in uint.U256.from_u64(nonce).to_be_bytes() { if b != 0 || !n.is_empty() { n.push(b) } }
+    // RLP: a list of the address and the number.
+    let body: Vec<u8> = [0x94]
+    body.push_bytes(from_.bytes)
+    if n.len() != 1 || n[0] >= 128 { body.push((128 + n.len()).to_u8()) }
+    body.push_bytes(n)
+    let all: Vec<u8> = [(192 + body.len()).to_u8()]
+    all.push_bytes(body)
+    end_of(hash(all))
+}
+
+/// Where the contract `factory` will put `code` with CREATE2. `code` includes what the constructor takes, like
+/// the `data` of a `deploy`. `None` if `salt` isn't 32 bytes.
+pub fn create2_address(factory: Address, salt: [u8], code: [u8]) -> Option<Address> { create2_address_of(factory, salt, hash(code)) }
+
+/// The same, from the hash of the code.
+pub fn create2_address_of(factory: Address, salt: [u8], code_hash: [u8]) -> Option<Address> {
+    if salt.len() != 32 || code_hash.len() != 32 { return .None }
+    let all: Vec<u8> = [0xff]
+    all.push_bytes(factory.bytes)
+    all.push_bytes(salt)
+    all.push_bytes(code_hash)
+    .Some(end_of(hash(all)))
+}
+
+/// Whether `s` is an address with a correct EIP-55 checksum. `Address.parse` also takes plain lowercase.
+pub fn is_checksummed(s: str) -> bool { if Address.parse(s) is .Some(a) { a.text() == s } else { false } }
+
+/// Wei as gwei, the unit fees are quoted in.
+pub fn format_gwei(wei: uint.U256) -> str { format_units(wei, 9) }
+pub fn parse_gwei(s: str) -> Option<uint.U256> { parse_units(s, 9) }

@@ -102,11 +102,13 @@ fn advance<P: Page + std.Storable>(mut s: Session<P>, msg: std.json.Value) -> st
     w.begin_object()
     w.key("calls")
     w.begin_array()
+    let real: Vec<Call> = []
     for c in s.link.calls.clone() {
-        if s.page.pretend(s.link, c) is .Some(made_up) {
-            s.held.push("{\"kind\":\"replies\",\"replies\":[{\"id\":${c.id},\"result\":$made_up}]}")
-            continue
-        }
+        // A page pretends about single reads, never about groups of them.
+        if !is_group(s.link, c) { if s.page.pretend(s.link, c) is .Some(made_up) { s.held.push("{\"kind\":\"replies\",\"replies\":[{\"id\":${c.id},\"result\":$made_up}]}"); continue } }
+        real.push(c.clone())
+    }
+    for c in gather(mut s.link, real) {
         w.begin_object()
         w.key("id"); w.u64(c.id)
         w.key("via"); w.str(c.via)
@@ -121,7 +123,7 @@ fn advance<P: Page + std.Storable>(mut s: Session<P>, msg: std.json.Value) -> st
     // So the browser can offer the same wallet next time.
     w.key("wallet"); w.str(if s.link.who is .Some(_) { s.link.chosen.clone() } else { "" })
     // Keep watching for the receipt, or for a phone, even when the tab is hidden.
-    w.key("watch"); w.bool(s.link.now is .Sent { .. } || s.link.phone.waiting is .Some(_) || !s.link.phone.errands.is_empty())
+    w.key("watch"); w.bool(any_sent(s.link) || s.link.phone.waiting is .Some(_) || !s.link.phone.errands.is_empty())
     let socket = ""
     let wants = false
     let keep = ""

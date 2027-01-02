@@ -1,0 +1,424 @@
+namespace blood3
+
+// The token standards, ready to use. Real tokens bend the rules, and anyone can make one, so everything they
+// say about themselves is checked and trimmed here. A token can still call itself whatever it likes: know it
+// by its address, never by its name.
+
+// What every answer goes through.
+
+fn only_value(k: Kind, data: Vec<u8>) -> Option<Value> {
+    let all: Option<Vec<Value>> = try decode([k.clone()], data)
+    let .Some(v) = all else { return .None }
+    .Some(v[0].clone())
+}
+
+fn a_number(move data: Vec<u8>) -> Option<uint.U256> { if only_value(.Uint { bits: 256 }, data) is .Some(v) { let out: Option<uint.U256> = try as_u256(v); return out }; .None }
+fn a_flag(move data: Vec<u8>) -> Option<bool> { if only_value(.Bool, data) is .Some(v) { let out: Option<bool> = try as_bool(v); return out }; .None }
+fn an_account(move data: Vec<u8>) -> Option<Address> { if only_value(.Address, data) is .Some(v) { let out: Option<Address> = try as_address(v); return out }; .None }
+fn a_text(move data: Vec<u8>) -> Option<str> { if only_value(.Text, data) is .Some(v) { let out: Option<str> = try as_text(v); return out }; .None }
+
+/// `decimals`. The standard says it fits in 8 bits.
+fn a_scale(move data: Vec<u8>) -> Option<u64> {
+    let .Some(n) = a_number(move data) else { return .None }
+    if n.bit_len() > 8 { .None } else { .Some(n.to_u64_saturating()) }
+}
+
+fn number_list(move data: Vec<u8>) -> Option<Vec<uint.U256>> {
+    let .Some(v) = only_value(.List { of: [.Uint { bits: 256 }] }, data) else { return .None }
+    let out: Option<Vec<uint.U256>> = try all_numbers(v)
+    out
+}
+
+fn all_numbers(v: Value) -> Vec<uint.U256> fails { BadData } {
+    let out: Vec<uint.U256> = []
+    for x in as_many(v)? { out.push(as_u256(x)?) }
+    out
+}
+
+/// Every width of space, and the ends of lines.
+fn is_space(c: u32) -> bool { c == 32 || c >= 9 && c <= 13 || c == 0x85 || c == 0xa0 || c == 0x1680 || c >= 0x2000 && c <= 0x200a || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x2800 || c == 0x3000 }
+
+/// Characters that show nothing, or turn the text around them backwards.
+fn is_unseen(c: u32) -> bool {
+    c < 32 || c >= 127 && c < 160 || c == 0xad || c == 0x34f || c == 0x61c || c == 0x115f || c == 0x1160 || c == 0x17b4 || c == 0x17b5 || c >= 0x180b && c <= 0x180f || c >= 0x200b && c <= 0x200f || c >= 0x202a && c <= 0x202e
+        || c >= 0x2060 && c <= 0x206f || c == 0x3164 || c >= 0xfe00 && c <= 0xfe0f || c == 0xfeff || c == 0xffa0 || c >= 0xfff0 && c <= 0xfffb || c >= 0xe0000 && c <= 0xe0fff
+}
+
+/// A name or symbol from a stranger, fit for one line of a page: no hidden characters or line breaks, single
+/// spaces, and at most `most` characters. It can still say anything, so escape it as usual.
+pub fn clean_label(s: str, most: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    let gap = false
+    for c in s.chars() {
+        let u: u32 = c
+        if is_space(u) { gap = !out.is_empty(); continue }
+        if is_unseen(u) { continue }
+        if n + (if gap { 1 } else { 0 }) >= most { return "$out..." }
+        if gap { out.push(" "); n += 1; gap = false }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+/// `name` or `symbol`: text, or 32 bytes with zeros at the end, as MKR and other early tokens answer.
+fn label_text(data: Vec<u8>) -> Option<str> {
+    if data.len() != 32 { return a_text(data.clone()) }
+    let end: u64 = 32
+    while end > 0 && data[end - 1] == 0 { end -= 1 }
+    let out: Option<str> = try std.text.from_utf8_slice(data[0..end])
+    out
+}
+
+fn a_symbol(move data: Vec<u8>) -> Option<str> { if label_text(data) is .Some(s) { .Some(clean_label(s, 16)) } else { .None } }
+fn a_title(move data: Vec<u8>) -> Option<str> { if label_text(data) is .Some(s) { .Some(clean_label(s, 64)) } else { .None } }
+
+fn of_who(a: Address) -> Value { .Address { v: a } }
+fn of_number(x: uint.U256) -> Value { .Number { v: x } }
+
+const WORD: Kind = .Uint { bits: 256 }
+
+fn token_write(to: Address, signature: str, kinds: Vec<Kind>, values: Vec<Value>) -> Write { Write { to, data: call_data(signature, kinds, values), value: uint.U256.ZERO } }
+
+// Events.
+
+/// What an event's topics and data hold: the indexed values, then the others.
+fn event_parts(log: Log, signature: str, marked: Vec<Kind>, plain: Vec<Kind>) -> Vec<Value> fails { BadData } {
+    if log.topics.len() != marked.len() + 1 || log.topics[0] != topic(signature) { fail BadData {} }
+    let out: Vec<Value> = []
+    for i in 0..marked.len() {
+        if log.topics[i + 1].len() != 32 { fail BadData {} }
+        out.push(decode([marked[i].clone()], log.topics[i + 1])?[0].clone())
+    }
+    for v in decode(plain, log.data)? { out.push(v.clone()) }
+    out
+}
+
+fn who_mark(a: Option<Address>) -> Option<Vec<u8>> { if a is .Some(x) { topic_of(.Address, of_who(x)) } else { .None } }
+fn number_mark(n: Option<uint.U256>) -> Option<Vec<u8>> { if n is .Some(x) { topic_of(WORD, of_number(x)) } else { .None } }
+
+/// The events of one kind that the contract at `at` left in `logs`.
+fn sift<T: std.Storable>(at: Address, logs: Vec<Log>, read: fn(move Log) -> Option<T>) -> Vec<T> {
+    let out: Vec<T> = []
+    for log in logs {
+        if log.address != at { continue }
+        let one = read(log.clone())
+        if move one is .Some(e) { out.push(move e) }
+    }
+    out
+}
+
+const TRANSFER: str = "Transfer(address,address,uint256)"
+const APPROVAL: str = "Approval(address,address,uint256)"
+const APPROVAL_FOR_ALL: str = "ApprovalForAll(address,address,bool)"
+const TRANSFER_SINGLE: str = "TransferSingle(address,address,address,uint256,uint256)"
+const TRANSFER_BATCH: str = "TransferBatch(address,address,address,uint256[],uint256[])"
+
+// ERC-165: which standards a contract follows.
+
+pub const IS_ERC165: [u8; 4] = [0x01, 0xff, 0xc9, 0xa7]
+pub const IS_ERC721: [u8; 4] = [0x80, 0xac, 0x58, 0xcd]
+pub const IS_ERC721_METADATA: [u8; 4] = [0x5b, 0x5e, 0x13, 0x9f]
+pub const IS_ERC721_ENUMERABLE: [u8; 4] = [0x78, 0x0e, 0x9d, 0x63]
+pub const IS_ERC1155: [u8; 4] = [0xd9, 0xb6, 0x7a, 0x26]
+pub const IS_ERC1155_METADATA: [u8; 4] = [0x0e, 0x89, 0x34, 0x1c]
+/// Royalties.
+pub const IS_ERC2981: [u8; 4] = [0x2a, 0x55, 0x20, 0x5a]
+
+/// `supportsInterface(bytes4)`. A contract without ERC-165 refuses this, so `Link.supports` is usually better.
+pub fn supports_interface(at: Address, id: [u8]) -> Read<bool> {
+    Read { to: at, data: call_data("supportsInterface(bytes4)", [.Fixed { size: 4 }], [.Bytes { v: id.to_vec() }]), answer: a_flag }
+}
+
+/// Whether the contract says it follows a standard, such as `blood3.IS_ERC721`. `None` while it's being asked.
+/// It asks the way ERC-165 says to, so a contract that says yes to everything counts as no. So does one that
+/// doesn't answer, and it's asked again every few seconds. ERC-20 tokens don't have this.
+pub fn Link.supports(mut l: Link, at: Address, id: [u8]) -> Option<bool> { let c = l.chain.clone(); l.supports_on(c, at, id) }
+
+/// `supports` on another chain.
+pub fn Link.supports_on(mut l: Link, c: Chain, at: Address, id: [u8]) -> Option<bool> {
+    let knows = l.maybe(c, supports_interface(at, IS_ERC165))
+    let lies = l.maybe(c, supports_interface(at, [0xff, 0xff, 0xff, 0xff]))
+    let says = l.maybe(c, supports_interface(at, id))
+    if !knows.settled || !lies.settled || !says.settled { return .None }
+    .Some(knows.value == .Some(true) && lies.value == .Some(false) && says.value == .Some(true))
+}
+
+// ERC-20: coins.
+
+/// An ERC-20 token at one address.
+@derive(Copy, Eq, Show)
+pub struct Erc20 { at: Address }
+
+pub fn erc20(at: Address) -> Erc20 { Erc20 { at } }
+
+/// What the token calls itself, trimmed by `clean_label`. Not every token has one: see `Link.token`.
+pub fn Erc20.name(t: Erc20) -> Read<str> { Read { to: t.at, data: call_data("name()", [], []), answer: a_title } }
+pub fn Erc20.symbol(t: Erc20) -> Read<str> { Read { to: t.at, data: call_data("symbol()", [], []), answer: a_symbol } }
+/// How many decimal places its amounts have. Not every token says: see `Link.token`.
+pub fn Erc20.decimals(t: Erc20) -> Read<u64> { Read { to: t.at, data: call_data("decimals()", [], []), answer: a_scale } }
+pub fn Erc20.total_supply(t: Erc20) -> Read<uint.U256> { Read { to: t.at, data: call_data("totalSupply()", [], []), answer: a_number } }
+pub fn Erc20.balance_of(t: Erc20, who: Address) -> Read<uint.U256> { Read { to: t.at, data: call_data("balanceOf(address)", [.Address], [of_who(who)]), answer: a_number } }
+/// How much `spender` may still take from `owner`.
+pub fn Erc20.allowance(t: Erc20, owner: Address, spender: Address) -> Read<uint.U256> {
+    Read { to: t.at, data: call_data("allowance(address,address)", [.Address, .Address], [of_who(owner), of_who(spender)]), answer: a_number }
+}
+
+/// Send `amount` to `to`. Works with tokens such as USDT that answer nothing. A token that answers "no"
+/// when it's tried counts as refused. Some keep a cut, so look at `transfer_events` afterwards to see what really moved.
+pub fn Erc20.transfer(t: Erc20, to: Address, amount: uint.U256) -> Write { token_write(t.at, "transfer(address,uint256)", [.Address, WORD], [of_who(to), of_number(amount)]).or_refuse() }
+pub fn Erc20.transfer_from(t: Erc20, from_: Address, to: Address, amount: uint.U256) -> Write { token_write(t.at, "transferFrom(address,address,uint256)", [.Address, .Address, WORD], [of_who(from_), of_who(to), of_number(amount)]).or_refuse() }
+/// Let `spender` take up to `amount`. USDT only changes an allowance that's zero, so approve zero first there.
+pub fn Erc20.approve(t: Erc20, spender: Address, amount: uint.U256) -> Write { token_write(t.at, "approve(address,uint256)", [.Address, WORD], [of_who(spender), of_number(amount)]).or_refuse() }
+
+/// The event `Transfer(address,address,uint256)` of an ERC-20 token.
+@derive(Eq, Show)
+pub struct Erc20Transfer { from_: Address, to: Address, amount: uint.U256 }
+
+/// The event `Approval(address,address,uint256)` of an ERC-20 token.
+@derive(Eq, Show)
+pub struct Erc20Approval { owner: Address, spender: Address, amount: uint.U256 }
+
+fn take_coin_move(log: Log) -> Erc20Transfer fails { BadData } {
+    let v = event_parts(log, TRANSFER, [.Address, .Address], [WORD])?
+    Erc20Transfer { from_: as_address(v[0])?, to: as_address(v[1])?, amount: as_u256(v[2])? }
+}
+fn read_coin_move(move log: Log) -> Option<Erc20Transfer> { let out: Option<Erc20Transfer> = try take_coin_move(log); out }
+
+fn take_coin_leave(log: Log) -> Erc20Approval fails { BadData } {
+    let v = event_parts(log, APPROVAL, [.Address, .Address], [WORD])?
+    Erc20Approval { owner: as_address(v[0])?, spender: as_address(v[1])?, amount: as_u256(v[2])? }
+}
+fn read_coin_leave(move log: Log) -> Option<Erc20Approval> { let out: Option<Erc20Approval> = try take_coin_leave(log); out }
+
+/// Past transfers, for `Link.past`. Pass `.None` for a side that can be anyone.
+pub fn Erc20.transfer_search(t: Erc20, from_: Option<Address>, to: Option<Address>) -> Search<Erc20Transfer> {
+    Search { at: t.at, topics: [.Some(topic(TRANSFER)), who_mark(from_), who_mark(to)], read: read_coin_move }
+}
+pub fn Erc20.approval_search(t: Erc20, owner: Option<Address>, spender: Option<Address>) -> Search<Erc20Approval> {
+    Search { at: t.at, topics: [.Some(topic(APPROVAL)), who_mark(owner), who_mark(spender)], read: read_coin_leave }
+}
+/// Every transfer of this token in `logs`.
+pub fn Erc20.transfer_events(t: Erc20, logs: Vec<Log>) -> Vec<Erc20Transfer> { sift(t.at, logs, read_coin_move) }
+pub fn Erc20.approval_events(t: Erc20, logs: Vec<Log>) -> Vec<Erc20Approval> { sift(t.at, logs, read_coin_leave) }
+
+/// What a token says about itself. See `Link.token`.
+@derive(Eq, Show)
+pub struct Token {
+    at: Address,
+    /// Either is empty if the token doesn't have one.
+    name: str,
+    symbol: str,
+    /// `None` if the token doesn't say. Never guess 18: an amount could be off by a factor of a trillion.
+    decimals: Option<u64>,
+}
+
+/// A token's name, symbol and decimals, once it has answered. Missing ones don't hold the page up.
+pub fn Link.token(mut l: Link, t: Erc20) -> Option<Token> { let c = l.chain.clone(); l.token_on(c, t) }
+
+/// `token` on another chain.
+pub fn Link.token_on(mut l: Link, c: Chain, t: Erc20) -> Option<Token> {
+    let name = l.maybe(c, t.name())
+    let symbol = l.maybe(c, t.symbol())
+    let decimals = l.maybe(c, t.decimals())
+    if !name.settled || !symbol.settled || !decimals.settled { return .None }
+    .Some(Token { at: t.at, name: name.value ?? "", symbol: symbol.value ?? "", decimals: decimals.value })
+}
+
+/// The symbol, or the short address of a token without one.
+pub fn Token.label(t: Token) -> str { if t.symbol.is_empty() { t.at.short() } else { t.symbol.clone() } }
+
+/// An exact amount with its symbol: `1.5 USDC`. Without decimals it says so: `1500000 units of USDC`.
+pub fn Token.show(t: Token, amount: uint.U256) -> str {
+    let .Some(d) = t.decimals else { return "$amount units of ${t.label()}" }
+    "${format_units(amount, d)} ${t.label()}"
+}
+
+/// `show` with at most `places` decimal places.
+pub fn Token.show_short(t: Token, amount: uint.U256, places: u64) -> str {
+    let .Some(d) = t.decimals else { return t.show(amount) }
+    "${format_short(amount, d, places)} ${t.label()}"
+}
+
+/// The amount somebody typed. `None` if it isn't a plain number, has too many places, or the token's decimals
+/// aren't known.
+pub fn Token.parse(t: Token, typed: str) -> Option<uint.U256> { let .Some(d) = t.decimals else { return .None }; parse_units(typed, d) }
+
+/// `format_units` cut to `places` decimal places. It never rounds up, so nobody sees more than they have, and
+/// an amount too small to show comes out as `<0.01`.
+pub fn format_short(x: uint.U256, decimals: u64, places: u64) -> str {
+    let whole = format_units(x, decimals)
+    let dot: Option<u64> = try whole.find(".")
+    let .Some(at) = dot else { return whole }
+    if whole.len() - at - 1 <= places { return whole }
+    let out = whole[0..if places == 0 { at } else { at + 1 + places }].clone()
+    let shows = false
+    for i in 0..out.len() { if out.byte(i) >= '1' && out.byte(i) <= '9' { shows = true } }
+    if !shows {
+        if places == 0 { return "<1" }
+        let least = "<0."
+        for _ in 1..places { least.push("0") }
+        return "${least}1"
+    }
+    if places > 0 { while out.ends_with("0") { out = out[0..out.len() - 1].clone() } }
+    if out.ends_with(".") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+// ERC-721: one-of-a-kind tokens.
+
+/// An ERC-721 contract at one address, with the metadata and enumerable extensions.
+@derive(Copy, Eq, Show)
+pub struct Erc721 { at: Address }
+
+pub fn erc721(at: Address) -> Erc721 { Erc721 { at } }
+
+/// What the collection calls itself, trimmed by `clean_label`.
+pub fn Erc721.name(t: Erc721) -> Read<str> { Read { to: t.at, data: call_data("name()", [], []), answer: a_title } }
+pub fn Erc721.symbol(t: Erc721) -> Read<str> { Read { to: t.at, data: call_data("symbol()", [], []), answer: a_symbol } }
+/// How many tokens `who` has.
+pub fn Erc721.balance_of(t: Erc721, who: Address) -> Read<uint.U256> { Read { to: t.at, data: call_data("balanceOf(address)", [.Address], [of_who(who)]), answer: a_number } }
+/// Contracts refuse this for a token that doesn't exist.
+pub fn Erc721.owner_of(t: Erc721, id: uint.U256) -> Read<Address> { Read { to: t.at, data: call_data("ownerOf(uint256)", [WORD], [of_number(id)]), answer: an_account } }
+/// Where the token's metadata is. Give it to `Link.piece_from`.
+pub fn Erc721.token_uri(t: Erc721, id: uint.U256) -> Read<str> { Read { to: t.at, data: call_data("tokenURI(uint256)", [WORD], [of_number(id)]), answer: a_text } }
+pub fn Erc721.get_approved(t: Erc721, id: uint.U256) -> Read<Address> { Read { to: t.at, data: call_data("getApproved(uint256)", [WORD], [of_number(id)]), answer: an_account } }
+pub fn Erc721.is_approved_for_all(t: Erc721, owner: Address, operator: Address) -> Read<bool> {
+    Read { to: t.at, data: call_data("isApprovedForAll(address,address)", [.Address, .Address], [of_who(owner), of_who(operator)]), answer: a_flag }
+}
+/// Only in contracts with the enumerable extension, like the two after it. Ask with `IS_ERC721_ENUMERABLE`.
+pub fn Erc721.total_supply(t: Erc721) -> Read<uint.U256> { Read { to: t.at, data: call_data("totalSupply()", [], []), answer: a_number } }
+pub fn Erc721.token_by_index(t: Erc721, index: uint.U256) -> Read<uint.U256> { Read { to: t.at, data: call_data("tokenByIndex(uint256)", [WORD], [of_number(index)]), answer: a_number } }
+pub fn Erc721.token_of_owner_by_index(t: Erc721, owner: Address, index: uint.U256) -> Read<uint.U256> {
+    Read { to: t.at, data: call_data("tokenOfOwnerByIndex(address,uint256)", [.Address, WORD], [of_who(owner), of_number(index)]), answer: a_number }
+}
+
+/// Refused if `to` is a contract that can't hold tokens.
+pub fn Erc721.safe_transfer_from(t: Erc721, from_: Address, to: Address, id: uint.U256) -> Write { token_write(t.at, "safeTransferFrom(address,address,uint256)", [.Address, .Address, WORD], [of_who(from_), of_who(to), of_number(id)]) }
+/// The same, with a note for the contract that receives it.
+pub fn Erc721.safe_transfer_with(t: Erc721, from_: Address, to: Address, id: uint.U256, note: Vec<u8>) -> Write {
+    token_write(t.at, "safeTransferFrom(address,address,uint256,bytes)", [.Address, .Address, WORD, .Bytes], [of_who(from_), of_who(to), of_number(id), .Bytes { v: note.clone() }])
+}
+/// A token sent this way to a contract that can't hold it is lost. Prefer `safe_transfer_from`.
+pub fn Erc721.transfer_from(t: Erc721, from_: Address, to: Address, id: uint.U256) -> Write { token_write(t.at, "transferFrom(address,address,uint256)", [.Address, .Address, WORD], [of_who(from_), of_who(to), of_number(id)]) }
+/// Let `to` move one token.
+pub fn Erc721.approve(t: Erc721, to: Address, id: uint.U256) -> Write { token_write(t.at, "approve(address,uint256)", [.Address, WORD], [of_who(to), of_number(id)]) }
+/// Let `operator` move every token the sender has here, now and later, or stop it.
+pub fn Erc721.set_approval_for_all(t: Erc721, operator: Address, approved: bool) -> Write { token_write(t.at, "setApprovalForAll(address,bool)", [.Address, .Bool], [of_who(operator), .Bool { v: approved }]) }
+
+/// The event `Transfer(address,address,uint256)` of an ERC-721 token.
+@derive(Eq, Show)
+pub struct Erc721Transfer { from_: Address, to: Address, id: uint.U256 }
+
+/// The event `Approval(address,address,uint256)` of an ERC-721 token.
+@derive(Eq, Show)
+pub struct Erc721Approval { owner: Address, approved: Address, id: uint.U256 }
+
+/// The event `ApprovalForAll(address,address,bool)`, the same in ERC-721 and ERC-1155.
+@derive(Eq, Show)
+pub struct ApprovalForAll { owner: Address, operator: Address, approved: bool }
+
+fn take_piece_move(log: Log) -> Erc721Transfer fails { BadData } {
+    let v = event_parts(log, TRANSFER, [.Address, .Address, WORD], [])?
+    Erc721Transfer { from_: as_address(v[0])?, to: as_address(v[1])?, id: as_u256(v[2])? }
+}
+fn read_piece_move(move log: Log) -> Option<Erc721Transfer> { let out: Option<Erc721Transfer> = try take_piece_move(log); out }
+
+fn take_piece_leave(log: Log) -> Erc721Approval fails { BadData } {
+    let v = event_parts(log, APPROVAL, [.Address, .Address, WORD], [])?
+    Erc721Approval { owner: as_address(v[0])?, approved: as_address(v[1])?, id: as_u256(v[2])? }
+}
+fn read_piece_leave(move log: Log) -> Option<Erc721Approval> { let out: Option<Erc721Approval> = try take_piece_leave(log); out }
+
+fn take_full_leave(log: Log) -> ApprovalForAll fails { BadData } {
+    let v = event_parts(log, APPROVAL_FOR_ALL, [.Address, .Address], [.Bool])?
+    ApprovalForAll { owner: as_address(v[0])?, operator: as_address(v[1])?, approved: as_bool(v[2])? }
+}
+fn read_full_leave(move log: Log) -> Option<ApprovalForAll> { let out: Option<ApprovalForAll> = try take_full_leave(log); out }
+
+fn full_leave_search(at: Address, owner: Option<Address>, operator: Option<Address>) -> Search<ApprovalForAll> {
+    Search { at, topics: [.Some(topic(APPROVAL_FOR_ALL)), who_mark(owner), who_mark(operator)], read: read_full_leave }
+}
+
+/// Past transfers, for `Link.past`. Pass `.None` for what can be anything. New tokens come from `ZERO_ADDRESS`.
+pub fn Erc721.transfer_search(t: Erc721, from_: Option<Address>, to: Option<Address>, id: Option<uint.U256>) -> Search<Erc721Transfer> {
+    Search { at: t.at, topics: [.Some(topic(TRANSFER)), who_mark(from_), who_mark(to), number_mark(id)], read: read_piece_move }
+}
+pub fn Erc721.approval_search(t: Erc721, owner: Option<Address>, approved: Option<Address>, id: Option<uint.U256>) -> Search<Erc721Approval> {
+    Search { at: t.at, topics: [.Some(topic(APPROVAL)), who_mark(owner), who_mark(approved), number_mark(id)], read: read_piece_leave }
+}
+pub fn Erc721.approval_for_all_search(t: Erc721, owner: Option<Address>, operator: Option<Address>) -> Search<ApprovalForAll> { full_leave_search(t.at, owner, operator) }
+/// Every transfer of this contract's tokens in `logs`.
+pub fn Erc721.transfer_events(t: Erc721, logs: Vec<Log>) -> Vec<Erc721Transfer> { sift(t.at, logs, read_piece_move) }
+pub fn Erc721.approval_events(t: Erc721, logs: Vec<Log>) -> Vec<Erc721Approval> { sift(t.at, logs, read_piece_leave) }
+pub fn Erc721.approval_for_all_events(t: Erc721, logs: Vec<Log>) -> Vec<ApprovalForAll> { sift(t.at, logs, read_full_leave) }
+
+// ERC-1155: many kinds of token in one contract.
+
+/// An ERC-1155 contract at one address.
+@derive(Copy, Eq, Show)
+pub struct Erc1155 { at: Address }
+
+pub fn erc1155(at: Address) -> Erc1155 { Erc1155 { at } }
+
+fn of_numbers(all: Vec<uint.U256>) -> Value { .Many { v: all.map({ x => of_number(x) }) } }
+
+/// How many of token `id` `who` has.
+pub fn Erc1155.balance_of(t: Erc1155, who: Address, id: uint.U256) -> Read<uint.U256> { Read { to: t.at, data: call_data("balanceOf(address,uint256)", [.Address, WORD], [of_who(who), of_number(id)]), answer: a_number } }
+/// Several balances at once: `who[0]` of `ids[0]`, and so on. Both lists must be as long. Check that the answer
+/// is too before you pair it up, since a broken contract can send any length.
+pub fn Erc1155.balance_of_batch(t: Erc1155, who: Vec<Address>, ids: Vec<uint.U256>) -> Read<Vec<uint.U256>> {
+    let data = if who.len() != ids.len() { Option<Vec<u8>>.None } else { call_data("balanceOfBatch(address[],uint256[])", [.List { of: [.Address] }, .List { of: [WORD] }], [.Many { v: who.map({ x => of_who(x) }) }, of_numbers(ids)]) }
+    Read { to: t.at, data, answer: number_list }
+}
+/// Where a token's metadata is, often with `{id}` in it. Give it to `Link.piece_of`, which fills that in.
+pub fn Erc1155.uri(t: Erc1155, id: uint.U256) -> Read<str> { Read { to: t.at, data: call_data("uri(uint256)", [WORD], [of_number(id)]), answer: a_text } }
+pub fn Erc1155.is_approved_for_all(t: Erc1155, owner: Address, operator: Address) -> Read<bool> { erc721(t.at).is_approved_for_all(owner, operator) }
+
+/// Let `operator` move every token the sender has here, now and later, or stop it.
+pub fn Erc1155.set_approval_for_all(t: Erc1155, operator: Address, approved: bool) -> Write { erc721(t.at).set_approval_for_all(operator, approved) }
+/// `note` is for a contract that receives it, and is usually empty.
+pub fn Erc1155.safe_transfer_from(t: Erc1155, from_: Address, to: Address, id: uint.U256, amount: uint.U256, note: Vec<u8>) -> Write {
+    token_write(t.at, "safeTransferFrom(address,address,uint256,uint256,bytes)", [.Address, .Address, WORD, WORD, .Bytes], [of_who(from_), of_who(to), of_number(id), of_number(amount), .Bytes { v: note.clone() }])
+}
+/// Several tokens at once: `amounts[0]` of `ids[0]`, and so on.
+pub fn Erc1155.safe_batch_transfer_from(t: Erc1155, from_: Address, to: Address, ids: Vec<uint.U256>, amounts: Vec<uint.U256>, note: Vec<u8>) -> Write {
+    let out = token_write(t.at, "safeBatchTransferFrom(address,address,uint256[],uint256[],bytes)", [.Address, .Address, .List { of: [WORD] }, .List { of: [WORD] }, .Bytes], [of_who(from_), of_who(to), of_numbers(ids), of_numbers(amounts), .Bytes { v: note.clone() }])
+    if ids.len() != amounts.len() { out.data = .None }
+    out
+}
+
+/// The event `TransferSingle(address,address,address,uint256,uint256)`.
+@derive(Eq, Show)
+pub struct TransferSingle { operator: Address, from_: Address, to: Address, id: uint.U256, amount: uint.U256 }
+
+/// The event `TransferBatch(address,address,address,uint256[],uint256[])`. Both lists are always as long.
+@derive(Eq, Show)
+pub struct TransferBatch { operator: Address, from_: Address, to: Address, ids: Vec<uint.U256>, amounts: Vec<uint.U256> }
+
+fn take_single(log: Log) -> TransferSingle fails { BadData } {
+    let v = event_parts(log, TRANSFER_SINGLE, [.Address, .Address, .Address], [WORD, WORD])?
+    TransferSingle { operator: as_address(v[0])?, from_: as_address(v[1])?, to: as_address(v[2])?, id: as_u256(v[3])?, amount: as_u256(v[4])? }
+}
+fn read_single(move log: Log) -> Option<TransferSingle> { let out: Option<TransferSingle> = try take_single(log); out }
+
+fn take_batch(log: Log) -> TransferBatch fails { BadData } {
+    let v = event_parts(log, TRANSFER_BATCH, [.Address, .Address, .Address], [.List { of: [WORD] }, .List { of: [WORD] }])?
+    let out = TransferBatch { operator: as_address(v[0])?, from_: as_address(v[1])?, to: as_address(v[2])?, ids: all_numbers(v[3])?, amounts: all_numbers(v[4])? }
+    if out.ids.len() != out.amounts.len() { fail BadData {} }
+    out
+}
+fn read_batch(move log: Log) -> Option<TransferBatch> { let out: Option<TransferBatch> = try take_batch(log); out }
+
+/// Past transfers of one token at a time. Contracts use this or `transfer_batch_search`, so look for both.
+pub fn Erc1155.transfer_single_search(t: Erc1155, operator: Option<Address>, from_: Option<Address>, to: Option<Address>) -> Search<TransferSingle> {
+    Search { at: t.at, topics: [.Some(topic(TRANSFER_SINGLE)), who_mark(operator), who_mark(from_), who_mark(to)], read: read_single }
+}
+pub fn Erc1155.transfer_batch_search(t: Erc1155, operator: Option<Address>, from_: Option<Address>, to: Option<Address>) -> Search<TransferBatch> {
+    Search { at: t.at, topics: [.Some(topic(TRANSFER_BATCH)), who_mark(operator), who_mark(from_), who_mark(to)], read: read_batch }
+}
+pub fn Erc1155.approval_for_all_search(t: Erc1155, owner: Option<Address>, operator: Option<Address>) -> Search<ApprovalForAll> { full_leave_search(t.at, owner, operator) }
+pub fn Erc1155.transfer_single_events(t: Erc1155, logs: Vec<Log>) -> Vec<TransferSingle> { sift(t.at, logs, read_single) }
+pub fn Erc1155.transfer_batch_events(t: Erc1155, logs: Vec<Log>) -> Vec<TransferBatch> { sift(t.at, logs, read_batch) }
+pub fn Erc1155.approval_for_all_events(t: Erc1155, logs: Vec<Log>) -> Vec<ApprovalForAll> { sift(t.at, logs, read_full_leave) }

@@ -1,0 +1,151 @@
+/// An ERC721A style contract, the way people usually write one: `mint(quantity)`, a price, a supply and a switch.
+///
+/// ERC721A itself has no mint function, price or limit, so every project names its own. Look yours up on the explorer and
+/// change the names here or in contract.blood. An empty name means your contract doesn't have it, and the page leaves it out.
+/// `blood run connect.main -- 0xYOUR_CONTRACT` finds the names for you, and checks them.
+namespace bloodmint.known
+
+pub struct Erc721a {
+    /// Mints for the public. It has to be `name(uint256 quantity)`, and `payable` unless it's free.
+    mint: str = "mint",
+    /// The price of one piece, in wei. If the contract has none because it's free, set `free` as well.
+    price: str = "price",
+    free: bool = false,
+    supply: str = "maxSupply",
+    minted: str = "totalSupply",
+    /// `true` means nobody can mint.
+    paused: str = "paused",
+    /// `true` means everyone can mint, such as `saleActive`.
+    active: str = "",
+    per_wallet: str = "maxPerWallet",
+    per_mint: str = "",
+    /// How many an address has minted: `name(address)`. ERC721A only has it if the project added it.
+    counted: str = "",
+    revealed: str = "",
+    /// ERC721A counts from 0, and plenty of projects change that to 1. Look for `_startTokenId` in the source, and write
+    /// `.Some(0)` or `.Some(1)`. Without it the page doesn't say which piece came last.
+    first: Option<u64> = .None,
+
+    /// The allowlist: `name(uint256 quantity, bytes32[] proof)`, and the switch, price and root that go with it. All four, or none.
+    list_mint: str = "",
+    list_active: str = "",
+    list_price: str = "",
+    root: str = "",
+    /// How the contract hashes an address. Look for `keccak256` in the source.
+    leaf: bloodmint.Leaf = .Packed,
+    own: Own = Own {},
+}
+
+/// The owner's functions, for the owner page. Each one that's empty has no button.
+pub struct Own {
+    /// `name(bool)`, for `paused`, `active`, `list_active` and `revealed` above.
+    set_paused: str = "",
+    set_active: str = "",
+    set_list: str = "",
+    set_revealed: str = "",
+    /// `name(uint256)`, in wei for the prices.
+    set_price: str = "",
+    set_list_price: str = "",
+    set_limit: str = "",
+    /// `name(bytes32)`
+    set_root: str = "",
+    /// `name(string)`: the metadata folder, and the one file every piece shows until the reveal.
+    set_art: str = "",
+    set_hidden: str = "",
+    /// What comes after the number in a piece's file name. ERC721A adds nothing by itself.
+    ending: str = ".json",
+    /// Free pieces for someone: `name(uint256, address)`, or `name(address, uint256)` with `reserve_first`.
+    reserve: str = "",
+    reserve_first: bool = false,
+    /// `name()`, or `name(address to)` with `withdraw_to`.
+    withdraw: str = "",
+    withdraw_to: bool = false,
+}
+
+/// The HashLips contract on ERC721A, which thousands of collections started from. Use it as `known.hashlips()`.
+pub fn hashlips() -> Erc721a {
+    Erc721a {
+        price: "cost", per_wallet: "", per_mint: "maxMintAmountPerTx", revealed: "revealed", first: .Some(1),
+        list_mint: "whitelistMint", list_active: "whitelistMintEnabled", list_price: "cost", root: "merkleRoot",
+        own: Own {
+            set_paused: "setPaused", set_list: "setWhitelistMintEnabled", set_revealed: "setRevealed", set_price: "setCost", set_root: "setMerkleRoot",
+            set_art: "setUriPrefix", set_hidden: "setHiddenMetadataUri", reserve: "mintForAddress", withdraw: "withdraw",
+        },
+    }
+}
+
+fn number(mut link: blood3.Link, at: blood3.Address, name: str) -> Option<uint.U256> { if name.is_empty() { .None } else { link.get(bloodmint.ask_number(at, "$name()", [], [])) } }
+fn flag(mut link: blood3.Link, at: blood3.Address, name: str) -> Option<bool> { if name.is_empty() { .None } else { link.get(bloodmint.ask_flag(at, "$name()", [], [])) } }
+
+/// Whether everything that has a name has answered.
+fn here<T>(name: str, v: Option<T>) -> bool { name.is_empty() || v.is_some() }
+
+pub fn Erc721a.has_list(c: Erc721a) -> bool { !c.list_mint.is_empty() && !c.list_active.is_empty() && !c.list_price.is_empty() && !c.root.is_empty() }
+
+impl bloodmint.Connection for Erc721a {
+    fn shape(c: Erc721a) -> bloodmint.Shape { bloodmint.Shape { minted: !c.minted.is_empty(), supply: !c.supply.is_empty(), per_wallet: !c.per_wallet.is_empty() } }
+
+    fn sale(c: Erc721a, mut link: blood3.Link, at: blood3.Address) -> Option<bloodmint.Sale> {
+        let price = number(mut link, at, c.price)
+        let supply = number(mut link, at, c.supply)
+        let minted = number(mut link, at, c.minted)
+        let paused = flag(mut link, at, c.paused)
+        let active = flag(mut link, at, c.active)
+        let per_wallet = number(mut link, at, c.per_wallet)
+        let per_mint = number(mut link, at, c.per_mint)
+        let revealed = flag(mut link, at, c.revealed)
+        let few: Option<uint.U256> = .None
+        let listed: Option<bool> = .None
+        if c.has_list() { few = number(mut link, at, c.list_price); listed = flag(mut link, at, c.list_active); if few is .None || listed is .None { return .None } }
+        if !(here(c.price, price) && here(c.supply, supply) && here(c.minted, minted) && here(c.paused, paused) && here(c.active, active) && here(c.per_wallet, per_wallet) && here(c.per_mint, per_mint) && here(c.revealed, revealed)) { return .None }
+        let stopped = paused == .Some(true)
+        // With a switch for the public, `paused` stops everything. Without one, it's the public's own switch.
+        let (all, few_open) = if active is .Some(on) { (on && !stopped, listed == .Some(true) && !stopped) } else { (!stopped, listed == .Some(true)) }
+        let open: bloodmint.Open = if all { .Everyone } else if few_open { .List } else { .Nobody }
+        .Some(bloodmint.Sale {
+            open, price: if c.price.is_empty() && c.free { .Some(uint.U256.ZERO) } else { price }, list_price: few,
+            supply: if supply is .Some(n) { bloodmint.limited(n) } else { .None },
+            minted, per_wallet, per_mint, revealed, list_open: few_open,
+            newest: if minted is .Some(m) { if c.first is .Some(f) { bloodmint.newest_of(m, f) } else { .None } } else { .None },
+        })
+    }
+
+    fn mint(c: Erc721a, mut _link: blood3.Link, at: blood3.Address, s: bloodmint.Sale, _who: blood3.Address, quantity: u64, proof: Vec<Vec<u8>>) -> Result<blood3.Write, str> {
+        let list = s.open == .List
+        let name = if list { c.list_mint.clone() } else { c.mint.clone() }
+        if name.is_empty() { return .Err("This page doesn't know how to mint from this contract yet.") }
+        let .Some(each) = (if list { s.list_price } else { s.price }) else { return .Err("This page doesn't know what a piece costs, so it won't mint.") }
+        let .Some(cost) = bloodmint.total(each, quantity) else { return .Err("The price is too high to add up.") }
+        let n = blood3.of_u64(quantity)
+        let steps: Vec<blood3.Value> = []
+        for p in proof { steps.push(.Bytes { v: p.clone() }) }
+        let data = if list { blood3.call_data("$name(uint256,bytes32[])", [.Uint { bits: 256 }, .List { of: [.Fixed { size: 32 }] }], [n, .Many { v: steps }]) } else { blood3.call_data("$name(uint256)", [.Uint { bits: 256 }], [n]) }
+        .Ok(blood3.Write { to: at, data, value: cost })
+    }
+
+    fn minted_by(c: Erc721a, mut link: blood3.Link, at: blood3.Address, who: blood3.Address) -> bloodmint.Count {
+        if c.counted.is_empty() { return .Unknown }
+        if link.get(bloodmint.ask_number(at, "${c.counted}(address)", [.Address], [.Address { v: who }])) is .Some(n) { .Is { n } } else { .Waiting }
+    }
+
+    fn read_list(c: Erc721a, text: str) -> Result<blood3.Allowlist, u64> { bloodmint.list_for(text, c.leaf) }
+
+    /// ERC721A's own errors. What the project wrote itself comes through as the contract's words.
+    fn trouble(_c: Erc721a, data: Vec<u8>) -> Option<str> {
+        if data.len() < 4 { return .None }
+        let code = data[0..4].to_vec()
+        if code == blood3.selector("MintZeroQuantity()") { return .Some("Pick how many to mint.") }
+        if code == blood3.selector("MintToZeroAddress()") || code == blood3.selector("TransferToNonERC721ReceiverImplementer()") { return .Some("This wallet can't hold NFTs.") }
+        if code == blood3.selector("EnforcedPause()") { return .Some("Minting is paused.") }
+        .None
+    }
+
+    fn unfinished(c: Erc721a) -> Vec<str> {
+        let out: Vec<str> = []
+        if c.mint.is_empty() { out.push("`mint` needs the name of the function people mint with") }
+        if c.price.is_empty() && !c.free { out.push("`price` needs a name. If minting is free, write `free: true`") }
+        if !c.price.is_empty() && c.free { out.push("`free: true` and a `price` can't both be right. Free means the contract has no price, so write `price: \"\"`") }
+        if !c.list_mint.is_empty() && !c.has_list() { out.push("the allowlist needs all of `list_mint`, `list_active`, `list_price` and `root`") }
+        out
+    }
+}

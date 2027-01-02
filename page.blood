@@ -28,47 +28,17 @@ pub struct Mint {
 
 pub fn Mint.new() -> Mint { Mint { piece: 0, open: false, quantity: 1, choosing: false, wall: .Art, shown: "", note: 0, app: "", list: .None, browse: Browse.new(), demo: Demo.new() } }
 
-/// What the contract says about the sale. If your contract names things differently, run
-/// `blood run binder.main` on its ABI and change the calls here.
-struct Sale {
-    /// 0 closed, 1 allowlist, 2 public.
-    phase: u64,
-    price: uint.U256,
-    public_price: uint.U256,
-    list_price: uint.U256,
-    /// There's an allowlist phase.
-    has_list: bool,
-    supply: uint.U256,
-    minted: uint.U256,
-    /// Zero means no limit.
-    per_wallet: uint.U256,
-}
-
-fn sale(mut link: blood3.Link) -> Option<Sale> {
-    let nft = drop().nft()
-    // Ask for everything up front, so it all goes out together.
-    let phase = link.get(nft.phase())
-    let public_price = link.get(nft.price())
-    let list_price = link.get(nft.allowlist_price())
-    let supply = link.get(nft.max_supply())
-    let minted = link.get(nft.total_supply())
-    let limit = link.get(nft.max_per_wallet())
-    let root = link.get(nft.merkle_root())
-    let (.Some(ph), .Some(pp), .Some(lp), .Some(s), .Some(m), .Some(l), .Some(r)) = (phase, public_price, list_price, supply, minted, limit, root) else { return .None }
-    .Some(Sale { phase: ph, price: if ph == 1 { lp } else { pp }, public_price: pp, list_price: lp, has_list: ph == 1 || has_root(r), supply: s, minted: m, per_wallet: l })
-}
-
-fn has_root(r: Vec<u8>) -> bool { for b in r { if b != 0 { return true } }; false }
-
 /// The one thing the button is about.
 @derive(Copy, Eq, Show)
 pub enum Status {
     Loading, Unreachable, NoContract, Closed, SoldOut, NoWallet, Connect, Choosing, Connecting, Pairing, WrongChain,
     ReadingWallet, NotListed, WalletLimit, Ready, Checking, Signing, Sent, Done,
+    /// The sale has ended, or contract.blood doesn't know how to mint here.
+    Over, Unfinished,
 }
 
 /// Where the visitor is, how many they may mint, and their allowlist proof.
-struct Now { status: Status, most: u64, proof: Vec<Vec<u8>> }
+struct Now { status: Status, most: u64, proof: Vec<Vec<u8>>, why: str = "" }
 
 fn at(status: Status) -> Now { Now { status, most: 0, proof: [] } }
 
@@ -83,9 +53,11 @@ fn now(mut p: Mint, mut link: blood3.Link, found: Option<Sale>) -> Now {
     let .Some(s) = found else {
         return at(match link.reads() { .Unreachable => .Unreachable, .WrongContract => .NoContract, _ => .Loading })
     }
-    let left = s.supply.saturating_sub(s.minted)
-    if left.is_zero() { return at(.SoldOut) }
-    if s.phase == 0 { return at(.Closed) }
+    // An open edition always has more.
+    let left: Option<uint.U256> = if s.supply is .Some(all) { .Some(all.saturating_sub(s.minted ?? uint.U256.ZERO)) } else { .None }
+    if left is .Some(n) { if n.is_zero() { return at(.SoldOut) } }
+    if s.open == .Over { return at(.Over) }
+    if s.open == .Nobody { return at(.Closed) }
     if link.is_connecting() { return at(if link.pairing() is .Some(_) { .Pairing } else { .Connecting }) }
     let .Some(who) = link.account() else {
         return at(if link.wallets().is_empty() { .NoWallet } else if p.choosing { .Choosing } else { .Connect })
@@ -94,18 +66,25 @@ fn now(mut p: Mint, mut link: blood3.Link, found: Option<Sale>) -> Now {
     if !right { return at(.WrongChain) }
 
     let proof: Vec<Vec<u8>> = []
-    if s.phase == 1 {
+    if s.open == .List {
         if p.list is .None {
-            if link.file("allowlist.txt") is .Some(text) { if blood3.Allowlist.parse(text) is .Ok(list) { p.list = .Some(list.clone()) } }
+            if link.file("allowlist.txt") is .Some(text) { if ask_list(text) is .Ok(list) { p.list = .Some(list.clone()) } }
         }
         let .Some(list) = p.list else { return at(if link.reads() == .Unreachable { .Unreachable } else { .ReadingWallet }) }
         let .Some(own) = list.proof(who) else { return at(.NotListed) }
         proof = own.clone()
     }
-    let .Some(already) = link.get(drop().nft().minted(who)) else { return at(.ReadingWallet) }
-    let most = std.num.min(drop().max_per_tx, left.to_u64_saturating())
-    if !s.per_wallet.is_zero() { most = std.num.min(most, s.per_wallet.saturating_sub(already).to_u64_saturating()) }
-    Now { status: if most == 0 { .WalletLimit } else { .Ready }, most, proof }
+    let most = drop().max_per_tx
+    if left is .Some(n) { most = std.num.min(most, n.to_u64_saturating()) }
+    if s.per_mint is .Some(n) { if !n.is_zero() { most = std.num.min(most, n.to_u64_saturating()) } }
+    if s.per_wallet is .Some(limit) {
+        // Without a count, the limit is all there is to go by. The contract has the last word either way.
+        let already = match ask_count(mut link, who) { .Waiting => return at(.ReadingWallet), .Unknown => uint.U256.ZERO, .Is { n } => n }
+        if !limit.is_zero() { most = std.num.min(most, limit.saturating_sub(already).to_u64_saturating()) }
+    }
+    if most == 0 { return at(.WalletLimit) }
+    if ask_mint(mut link, s, who, 1, proof) is .Err(why) { return Now { status: .Unfinished, most: 0, proof: [], why } }
+    Now { status: .Ready, most, proof }
 }
 
 fn button(s: Status, quantity: u64, cost: uint.U256) -> str {
@@ -127,6 +106,8 @@ fn button(s: Status, quantity: u64, cost: uint.U256) -> str {
         .Signing => "Confirm in your wallet",
         .Sent => "Minting",
         .Done => "Mint more",
+        .Over => "Minting is over",
+        .Unfinished => "Can't mint here",
     }
 }
 
@@ -147,28 +128,17 @@ fn help(s: Status, link: blood3.Link) -> str {
 
 /// Why the last try didn't work, in the contract's own terms where it gave any.
 fn trouble(link: blood3.Link) -> str {
-    if link.failure() is .Some(.Refused { data }) {
-        if nft.reason(data.clone()) is .Some(r) {
-            match r {
-                .PhaseClosed => return "Minting just closed.",
-                .NotOnAllowlist => return "This wallet isn't on the allowlist.",
-                .SoldOut => return "There aren't that many left.",
-                .OverWalletLimit => return "That's over the limit for one wallet.",
-                .WrongPrice => return "The price just changed. Check it and try again.",
-                _ => {},
-            }
-        }
-    }
+    if link.failure() is .Some(.Refused { data }) { if ask_trouble(data) is .Some(words) { return words.clone() } }
     link.why()
 }
 
 pub fn money(wei: uint.U256) -> str { if wei.is_zero() { "Free" } else { "${blood3.format_ether(wei)} ${drop().chain.symbol}" } }
 
 /// How much of the drop is minted, in percent. It only looks empty or full when it is.
-fn filled(f: Sale) -> u64 {
-    if f.minted.is_zero() { return 0 }
-    if f.minted >= f.supply { return 100 }
-    let share: Option<uint.U256> = try f.minted.saturating_mul(uint.U256.from_u64(100)).div(f.supply)
+fn filled(minted: uint.U256, supply: uint.U256) -> u64 {
+    if minted.is_zero() { return 0 }
+    if minted >= supply { return 100 }
+    let share: Option<uint.U256> = try minted.saturating_mul(uint.U256.from_u64(100)).div(supply)
     std.num.max(1, (share ?? uint.U256.ZERO).to_u64_saturating())
 }
 
@@ -180,7 +150,7 @@ impl blood3.Page for Mint {
     fn view(mut p: Mint, mut link: blood3.Link) -> html.Html {
         let d = drop()
         if d.is_demo() { link.pretend_wallet("Demo wallet") }
-        let found = sale(mut link)
+        let found = ask_sale(mut link)
         let here = now(mut p, mut link, found)
         let s = here.status
         let quantity = std.num.max(1, std.num.min(p.quantity, here.most))
@@ -192,20 +162,19 @@ impl blood3.Page for Mint {
 
         // The bar is a printer's color strip: one patch per piece, inked as far as the edition has sold.
         let strip = html.each_indexed(d.art, { _, i => html"<i class='ink-$i'></i>" })
+        let bare = html.Html.empty()
         let facts = if found is .Some(f) {
-            let limit = if f.per_wallet.is_zero() { "No limit" } else { "Up to ${blood3.grouped(f.per_wallet)}" }
-            let done = filled(f)
-            html"""
-<div class="bar" aria-hidden="true">$strip<svg><rect class="bare" x="$done%" width="${100 - done}%" height="100%"/></svg></div>
-<dl>
-<div><dt>Minted</dt><dd>${blood3.grouped(f.minted)} of ${blood3.grouped(f.supply)}</dd></div>
-${phases(f)}
-<div><dt>Per wallet</dt><dd>$limit</dd></div>
-${latest(mut link, f.minted)}
-</dl>
-"""
+            if f.supply is .Some(all) { if f.minted is .Some(m) {
+                let done = filled(m, all)
+                bare = html"<div class='bar' aria-hidden='true'>$strip<svg><rect class='bare' x='$done%' width='${100 - done}%' height='100%'/></svg></div>"
+            } }
+            html"$bare<dl>${count_row(f)}${phases(f)}${clock_row(f)}${limit_row(f)}${latest(mut link, f)}</dl>"
         } else {
-            html"<div class='bar' aria-hidden='true'>$strip<svg><rect class='bare' width='100%' height='100%'/></svg></div><dl><div><dt>Minted</dt><dd></dd></div><div><dt>Price</dt><dd></dd></div><div><dt>Per wallet</dt><dd></dd></div></dl>"
+            let shape = ask_shape()
+            if shape.supply && shape.minted { bare = html"<div class='bar' aria-hidden='true'>$strip<svg><rect class='bare' width='100%' height='100%'/></svg></div>" }
+            let count = if shape.minted { html"<div><dt>Minted</dt><dd></dd></div>" } else { html.Html.empty() }
+            let limit = if shape.per_wallet { html"<div><dt>Per wallet</dt><dd></dd></div>" } else { html.Html.empty() }
+            html"$bare<dl>$count<div><dt>Price</dt><dd></dd></div>$limit</dl>"
         }
 
         let notes = html.each_indexed(d.notes, { n, i =>
@@ -224,7 +193,10 @@ ${latest(mut link, f.minted)}
 </div>
 """
         }
-        let cost = if found is .Some(f) { f.price.saturating_mul(uint.U256.from_u64(quantity)) } else { uint.U256.ZERO }
+        // The button says what the transaction carries, so the two can't differ.
+        let order_now: Option<blood3.Write> = .None
+        if s == .Ready { if found is .Some(f) { if link.account() is .Some(who) { if ask_mint(mut link, f, who, quantity, here.proof) is .Ok(w) { order_now = .Some(w.clone()) } } } }
+        let cost = if order_now is .Some(w) { w.value } else { uint.U256.ZERO }
 
         let wallets = html.Html.empty()
         if s == .Choosing {
@@ -246,9 +218,9 @@ ${latest(mut link, f.minted)}
         if s == .Signing { if link.phone_app() is .Some(app) { wallets = html"<p class='apps'>Waiting for ${app.anchor()}</p>" } }
 
         let note = trouble(link)
-        if note.is_empty() { note = help(s, link) }
+        if note.is_empty() { note = if here.why.is_empty() { help(s, link) } else { here.why.clone() } }
         let fee = html.Html.empty()
-        if s == .Ready && note.is_empty() { if found is .Some(f) { if link.fee(order_of(f, quantity, here.proof)) is .Some(wei) { fee = html"<p class='fee'>Plus about ${about(wei)} ${d.chain.symbol} for the network</p>" } } }
+        if note.is_empty() { if order_now is .Some(w) { if link.fee(w) is .Some(wei) { fee = html"<p class='fee'>Plus about ${about(wei)} ${d.chain.symbol} for the network</p>" } } }
 
         let result = html.Html.empty()
         let fresh: Vec<uint.U256> = []
@@ -259,7 +231,8 @@ ${latest(mut link, f.minted)}
                 hash = h.clone()
                 fresh = own_mints(link, logs)
                 let ids = html.each(fresh, { id => html"<li>#${"$id"}</li>" })
-                result = html"<div class='got'><p>You minted</p><ol class='ids'>$ids</ol></div>"
+                // A transaction can go through without giving anyone a piece. That's no mint.
+                result = if fresh.is_empty() { html"<div class='got'><p>It went through, but no new piece came to this wallet. Look at the transaction before you try again.</p></div>" } else { html"<div class='got'><p>You minted</p><ol class='ids'>$ids</ol></div>" }
                 // Show it off, once. After that they can look at what they like.
                 if p.shown != h { p.shown = h.clone(); p.wall = .Mine }
             },
@@ -283,20 +256,20 @@ ${latest(mut link, f.minted)}
         }
         let demo = if d.is_demo() { html"<p>This is a demo. Nothing here is real.</p>" } else { html.Html.empty() }
 
-        let minted = if found is .Some(f) { f.minted } else { uint.U256.ZERO }
+        let newest: Option<uint.U256> = if found is .Some(f) { f.newest } else { .None }
         let mine = if fresh.is_empty() { own.clone() } else { fresh.clone() }
         let wall = if p.wall == .Mine && mine.is_empty() { Wall.Art } else { p.wall }
         let art = match wall {
             .Art => html"<div class='sheet'>$sheet</div>",
-            .Gallery => gallery(mut p.browse, mut link, minted),
-            .Live => live(mut link, minted),
-            .Mine => pieces(mut link, mine),
+            .Gallery => gallery(mut p.browse, mut link, found),
+            .Live => if found is .Some(f) { live(mut link, f) } else { html"<div class='sheet live'></div>" },
+            .Mine => pieces(mut link, mine, if found is .Some(f) { f.revealed == .Some(false) } else { false }),
         }
         // The code gets the big side of the page. Someone already on a phone sees the sheet and the links.
         if link.pairing() is .Some(phone) { art = html"${scanner(phone, p.app)}$art" }
         let tabs = tab("art", wall == .Art, html"The art")
         if !d.gallery.is_empty() { tabs = html"$tabs${tab("gallery", wall == .Gallery, html"Gallery")}" }
-        if !minted.is_zero() { tabs = html"$tabs${tab("live", wall == .Live, html"Just minted <b>#${"$minted"}</b>")}" }
+        if newest is .Some(id) { tabs = html"$tabs${tab("live", wall == .Live, html"Just minted <b>#${"$id"}</b>")}" }
         if !own.is_empty() || !fresh.is_empty() {
             let count = std.num.max(own.len(), fresh.len())
             tabs = html"$tabs${tab("mine", wall == .Mine, html"Yours <b>$count</b>")}"
@@ -351,7 +324,7 @@ ${latest(mut link, f.minted)}
             "disconnect" => { p.wall = .Art; link.disconnect() },
             "choose" => { p.choosing = false; link.connect(event.value) },
             "press" | "more" | "less" => {
-                let found = sale(mut link)
+                let found = ask_sale(mut link)
                 let here = now(mut p, mut link, found)
                 let quantity = std.num.max(1, std.num.min(p.quantity, here.most))
                 if event.name == "more" { p.quantity = std.num.max(1, std.num.min(quantity + 1, here.most)); return }
@@ -367,8 +340,9 @@ ${latest(mut link, f.minted)}
                     .WrongChain => link.switch_chain(),
                     .Done => { p.quantity = 1; link.clear() },
                     .Ready => if found is .Some(f) {
+                        let .Some(who) = link.account() else { return }
                         p.quantity = quantity
-                        link.send(order_of(f, quantity, here.proof))
+                        if ask_mint(mut link, f, who, quantity, here.proof) is .Ok(w) { link.send(w) }
                     },
                     _ => {},
                 }
@@ -401,18 +375,54 @@ fn scanner(phone: blood3.Pairing, app: str) -> html.Html {
     html"<div class='sheet scanner'><div>$code$how<p>$lead $others</p></div></div>"
 }
 
+/// How many are out, in total and of how many.
+fn count_row(f: Sale) -> html.Html {
+    let .Some(m) = f.minted else { return html.Html.empty() }
+    if f.supply is .Some(all) { return html"<div><dt>Minted</dt><dd>${blood3.grouped(m)} of ${blood3.grouped(all)}</dd></div>" }
+    html"<div><dt>Minted</dt><dd>${blood3.grouped(m)}</dd></div>"
+}
+
+fn limit_row(f: Sale) -> html.Html {
+    let .Some(n) = f.per_wallet else { return html.Html.empty() }
+    let limit = if n.is_zero() { "No limit" } else { "Up to ${blood3.grouped(n)}" }
+    html"<div><dt>Per wallet</dt><dd>$limit</dd></div>"
+}
+
+/// When the next phase opens, for a contract that goes by the clock.
+fn clock_row(f: Sale) -> html.Html {
+    let at = moment(f.opens)
+    if at.is_empty() { return html.Html.empty() }
+    html"<div><dt>${if f.open == .List { "Next opens" } else { "Opens" }}</dt><dd>$at</dd></div>"
+}
+
+const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/// `Jan 3, 18:00 UTC`. Empty if it's so far off that nobody means it.
+pub fn moment(seconds: u64) -> str {
+    if seconds == 0 || seconds > 32_503_680_000 { return "" }
+    // Counting from March, so a leap day is the last day of its year.
+    let days = seconds / 86_400 + 719_468
+    let day = days % 146_097
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365
+    let left = day - (365 * year + year / 4 - year / 100)
+    let m = (5 * left + 2) / 153
+    let minute = seconds % 3600 / 60
+    "${MONTHS[(m + 2) % 12]} ${left - (153 * m + 2) / 5 + 1}, ${seconds % 86_400 / 3600}:${if minute < 10 { "0" } else { "" }}$minute UTC"
+}
+
 /// What each phase costs, and which one is open.
 fn phases(f: Sale) -> html.Html {
     // The price people pay now is the one in `.price`.
     let list = html.Html.empty()
-    if f.has_list {
-        let state = match f.phase { 0 => "Opens first", 1 => "Open now", _ => "Over" }
-        let cost = if f.phase == 1 { html"<span class='price'>${money(f.list_price)}</span>" } else { html"${money(f.list_price)}" }
-        list = html"<div class='${if f.phase == 1 { "now" } else { "" }}'><dt>Allowlist</dt><dd>$cost<span>$state</span></dd></div>"
+    if f.list_price is .Some(few) {
+        let state = match f.open { .Nobody => if f.list_over { "Over" } else { "Opens first" }, .List => "Open now", _ => if f.list_open { "Also open" } else { "Over" } }
+        let cost = if f.open == .List { html"<span class='price'>${money(few)}</span>" } else { html"${money(few)}" }
+        list = html"<div class='${if f.open == .List { "now" } else { "" }}'><dt>Allowlist</dt><dd>$cost<span>$state</span></dd></div>"
     }
-    let state = match f.phase { 0 => "Not open yet", 1 => "Opens next", _ => "Open now" }
-    let cost = if f.phase == 1 { html"${money(f.public_price)}" } else { html"<span class='price'>${money(f.public_price)}</span>" }
-    html"$list<div class='${if f.phase > 1 { "now" } else { "" }}'><dt>${if f.has_list { "Everyone" } else { "Price" }}</dt><dd>$cost<span>$state</span></dd></div>"
+    let .Some(all) = f.price else { return list }
+    let when = match f.open { .Nobody => "Not open yet", .List => "Opens next", .Everyone => "Open now", .Over => "Over" }
+    let cost = if f.open == .List { html"${money(all)}" } else { html"<span class='price'>${money(all)}</span>" }
+    html"$list<div class='${if f.open == .Everyone { "now" } else { "" }}'><dt>${if f.list_price is .Some(_) { "Everyone" } else { "Price" }}</dt><dd>$cost<span>$when</span></dd></div>"
 }
 
 fn tab(value: str, on: bool, label: html.Html) -> html.Html { html"<button type='button' data-on='wall' data-value='$value' aria-pressed='$on'>$label</button>" }
@@ -420,27 +430,30 @@ fn tab(value: str, on: bool, label: html.Html) -> html.Html { html"<button type=
 /// Who holds a token, in words.
 fn holder(mut link: blood3.Link, id: uint.U256) -> str {
     let d = drop()
-    let .Some(who) = link.get(d.nft().owner_of(id)) else { return "" }
+    let .Some(who) = ask_owner(mut link, id) else { return "" }
     if link.account() == .Some(who) { return "You" }
     if d.chain.id == 1 && !d.is_demo() { if link.name_of(who, d.chain) is .Some(name) { return name.clone() } }
     who.short()
 }
 
-/// The newest mint. Ids count up from 1, so it's the one numbered like the total.
-fn latest(mut link: blood3.Link, minted: uint.U256) -> html.Html {
-    if minted.is_zero() { return html"<div><dt>Last minted</dt><dd>None yet</dd></div>" }
-    html"<div><dt>Last minted</dt><dd>#${"$minted"}<span>${holder(mut link, minted)}</span></dd></div>"
+/// The newest mint.
+fn latest(mut link: blood3.Link, f: Sale) -> html.Html {
+    if f.newest is .Some(id) { return html"<div><dt>Last minted</dt><dd>#${"$id"}<span>${holder(mut link, id)}</span></dd></div>" }
+    if f.minted is .Some(m) { if m.is_zero() { return html"<div><dt>Last minted</dt><dd>None yet</dd></div>" } }
+    html.Html.empty()
 }
 
 /// One token on the wall: its picture, or its number until there is one.
 struct Look { picture: html.Html, full: html.Html, link: str, blank: bool, traits: Vec<blood3.Trait>, why: str }
 
+const UNDER_WRAPS: str = "The art is still under wraps. It shows once it's revealed."
+
 fn look_at(mut link: blood3.Link, id: uint.U256) -> Look {
     let d = drop()
     let number = html"<span>#${"$id"}</span>"
     let out = Look { picture: number.clone(), full: number, link: "", blank: true, traits: [], why: "" }
-    let .Some(uri) = link.get(d.nft().token_uri(id)) else { return out }
-    if uri.is_empty() { out.why = "The art is still under wraps. It shows once it's revealed."; return out }
+    let .Some(uri) = ask_uri(mut link, id) else { return out }
+    if uri.is_empty() { out.why = UNDER_WRAPS.clone(); return out }
     if link.piece_from(uri, d.gateways) is .Some(piece) { 
         out.picture = piece.picture()
         out.full = piece.show()
@@ -453,10 +466,12 @@ fn look_at(mut link: blood3.Link, id: uint.U256) -> Look {
 }
 
 /// The newest nine, as they happen. A new one lands in the first spot and the rest move along.
-fn live(mut link: blood3.Link, minted: uint.U256) -> html.Html {
-    let total = minted.to_u64_saturating()
+fn live(mut link: blood3.Link, f: Sale) -> html.Html {
+    let total = (f.newest ?? uint.U256.ZERO).to_u64_saturating()
+    let count = std.num.min((f.minted ?? uint.U256.ZERO).to_u64_saturating(), 9)
     let out = html.Html.empty()
-    for i in 0..std.num.min(total, 9) {
+    for i in 0..count {
+        if i > total { break }
         let id = uint.U256.from_u64(total - i)
         let look = look_at(mut link, id)
         // Two names for one animation, so the next arrival plays it again.
@@ -467,9 +482,11 @@ fn live(mut link: blood3.Link, minted: uint.U256) -> html.Html {
 }
 
 /// Someone's own pieces. One gets the whole side, with its traits underneath.
-fn pieces(mut link: blood3.Link, mine: Vec<uint.U256>) -> html.Html {
+/// `hidden` is when the contract says the art isn't out, so what shows is a stand-in.
+fn pieces(mut link: blood3.Link, mine: Vec<uint.U256>, hidden: bool) -> html.Html {
     if mine.len() == 1 {
         let look = look_at(mut link, mine[0])
+        if hidden { look.why = UNDER_WRAPS.clone() }
         let words = if look.why.is_empty() { html.each(look.traits, { t => html"<span>${t.kind} <b>${t.value}</b></span> " }) } else { html"<span>${look.why}</span>" }
         let more = if look.link.is_empty() { html.Html.empty() } else { html"<a href='${look.link}' target='_blank' rel='noopener noreferrer'>Open the full piece</a>" }
         return html"<div class='sheet solo'><figure class='${if look.blank { "blank" } else { "" }}'><div>${look.full}</div><figcaption><b>#${"${mine[0]}"}</b> $words $more</figcaption></figure></div>"
@@ -477,7 +494,7 @@ fn pieces(mut link: blood3.Link, mine: Vec<uint.U256>) -> html.Html {
     let across: u64 = 1
     while across * across < mine.len() && across < 4 { across += 1 }
     let out = html.Html.empty()
-    let why = ""
+    let why = if hidden { UNDER_WRAPS.clone() } else { "" }
     let shown: u64 = 0
     for id in mine {
         // The newest ones. More than this is a lot to load at once.
@@ -489,14 +506,6 @@ fn pieces(mut link: blood3.Link, mine: Vec<uint.U256>) -> html.Html {
     }
     let word = if why.is_empty() { html.Html.empty() } else { html"<p>$why</p>" }
     html"<div class='sheet own across-$across'>$out$word</div>"
-}
-
-/// The transaction that mints `quantity`.
-fn order_of(f: Sale, quantity: u64, proof: Vec<Vec<u8>>) -> blood3.Write {
-    let amount = uint.U256.from_u64(quantity)
-    let cost = f.price.saturating_mul(amount)
-    let nft = drop().nft()
-    if f.phase == 1 { nft.allowlist_mint(amount, proof).paying(cost) } else { nft.mint(amount).paying(cost) }
 }
 
 /// An amount short enough to read: the first two digits that aren't zero.
@@ -522,18 +531,18 @@ fn owned(mut link: blood3.Link) -> Vec<uint.U256> {
     let .Some(me) = link.account() else { return out }
     if d.first_block == 0 && !d.is_demo() { return out }
     let since = blood3.Since.Block { n: d.first_block }
-    let came = link.past(d.nft().transfer_search(.None, .Some(me), .None), since)
-    let went = link.past(d.nft().transfer_search(.Some(me), .None, .None), since)
+    let came = link.past(ask_moves(.None, .Some(me)), since)
+    let went = link.past(ask_moves(.Some(me), .None), since)
     let i = came.found.len()
     while i > 0 {
         i -= 1
-        let id = came.found[i].event.token_id
+        let id = came.found[i].event.id
         let seen = false
         for o in out { if o == id { seen = true } }
         if seen { continue }
         let holds: u64 = 0
-        for c in came.found { if c.event.token_id == id { holds += 1 } }
-        for w in went.found { if w.event.token_id == id && holds > 0 { holds -= 1 } }
+        for c in came.found { if c.event.id == id { holds += 1 } }
+        for w in went.found { if w.event.id == id && holds > 0 { holds -= 1 } }
         if holds > 0 { out.push(id) }
     }
     out
@@ -542,8 +551,8 @@ fn owned(mut link: blood3.Link) -> Vec<uint.U256> {
 /// The tokens a finished mint gave this account.
 fn own_mints(link: blood3.Link, logs: Vec<blood3.Log>) -> Vec<uint.U256> {
     let out: Vec<uint.U256> = []
-    for t in drop().nft().transfer_events(logs) {
-        if t.from_ == blood3.ZERO_ADDRESS && link.account() == .Some(t.to) { out.push(t.token_id) }
+    for t in ask_moved(logs) {
+        if t.from_ == blood3.ZERO_ADDRESS && link.account() == .Some(t.to) { out.push(t.id) }
     }
     out
 }

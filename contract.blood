@@ -1,0 +1,13 @@
+/// The contract behind this page. The line at the end is the only one to change for another one: what it returns, and its type.
+///
+///   known.Ours {}        the sample contract in contracts/, which the owner page deploys
+///   known.Erc721a {}     an ERC721A style contract. Its names are in contracts-known/erc721a.blood
+///   known.hashlips()     the HashLips contract, which is one of those, so it's still `-> known.Erc721a`
+///   known.SeaDrop {}     an OpenSea drop: ERC721SeaDrop. See contracts-known/seadrop.blood
+///
+/// For any other contract, run `blood run connect.main -- 0xYOUR_CONTRACT`. It writes this file for you.
+namespace bloodmint
+
+pub fn yours() -> known.Ours { known.Ours {} }
+
+// connect.main wrote this. Change it as you like: then it won't be overwritten. f5469d2c3559a0a4

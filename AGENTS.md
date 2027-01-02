@@ -16,7 +16,8 @@ This is an NFT mint page written in Blood, forked from BloodMint. The person you
 | Name, words, links, chain, contract, which art shows, panel color | `drop.blood` |
 | Fonts, text size, corners, gaps, which side the art is on, all CSS | `look.blood` |
 | What's on the page, its order, button text, messages | `view`, `button` and `help` in `page.blood` |
-| The contract's functions | Generated. Run `binder.main`, don't edit `nft/nft.blood` |
+| Which contract the page uses | `contract.blood`, and `owner/contract.blood` for the owner page. Start with `blood run connect.main -- 0xADDRESS`, then read `docs/contracts.md` |
+| The sample contract's functions | Generated. Run `binder.main`, don't edit `nft/nft.blood` or `abi/abi.blood` |
 | The lines people can open | `notes` in `drop.blood` |
 | The numbers and the color strip | `facts`, `phases` and `latest` in `page.blood` |
 | Connecting a phone | `walletconnect` in `drop.blood`, and where `link.pairing()` is used in `view` |
@@ -37,6 +38,8 @@ This is an NFT mint page written in Blood, forked from BloodMint. The person you
 - Keep at least one backup RPC in `chain`, from a different provider than the first.
 - Don't put secrets in any file. Everything here ends up public, the RPC address included.
 - Don't set `gallery` until the art is revealed: the file tells everyone which piece is which.
+- When you connect a contract, never guess a price, a limit or what a mint function takes. Read the verified source, and ask the person. Empty `unfinished` only when nothing is left.
+- `mint` in `contract.blood` has to return the exact transaction, and the button shows what it costs. Don't show a price from anywhere else.
 - After changing `Mint.sol`, follow `contracts/README.md`, or the owner page deploys the old one.
 - `dist-owner/` is for the owner's computer. Never upload it.
 - The person deploys and runs the mint from `blood run owner.main`, with their own wallet. Start it for them and say what to press.

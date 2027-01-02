@@ -1,0 +1,4 @@
+/// The owner page's side of your own contract. The ready-made connections bring theirs, in owner/known/, so there's nothing
+/// here until `blood run connect.main -- 0xYOUR_CONTRACT` writes it, or you do. controls.blood says what it can hold.
+namespace owner
+// connect.main wrote this. Change it as you like: then it won't be overwritten. 48d69778bfe51471

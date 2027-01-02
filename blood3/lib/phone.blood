@@ -100,6 +100,8 @@ struct Session2 {
     /// `eip155:1:0x...`
     accounts: Vec<str>,
     until: u64,
+    /// The id of the last change of accounts. Ids grow, so an older one is the relay playing something back.
+    changed: i64 = 0,
 }
 
 /// Something the phone hasn't answered yet.
@@ -426,13 +428,15 @@ fn on_session(mut l: Link, c: Channel, text: str) {
         "wc_sessionPing" => agree(mut l, c, id, 1115),
         "wc_sessionExtend" => {
             agree(mut l, c, id, 1107)
-            if params is .Some(p) { if l.phone.live is .Some(now) { let s = copy_session(now); s.until = time_at(p, "expiry"); l.phone.live = .Some(move s) } }
+            // Only ever longer.
+            if params is .Some(p) { if l.phone.live is .Some(now) { let s = copy_session(now); s.until = std.num.max(s.until, time_at(p, "expiry")); l.phone.live = .Some(move s) } }
         },
         "wc_sessionUpdate" => {
             agree(mut l, c, id, 1105)
+            if l.phone.live is .Some(now) { if id <= now.changed { return } }
             if params is .Some(p) {
                 let accounts = accounts_in(p)
-                if l.phone.live is .Some(now) { let s = copy_session(now); s.accounts = accounts; l.phone.live = .Some(move s) }
+                if l.phone.live is .Some(now) { let s = copy_session(now); s.accounts = accounts; s.changed = id; l.phone.live = .Some(move s) }
                 let mine = phone_accounts(l)
                 let list: Option<std.json.Value> = try std.json.Value.parse(mine)
                 if list is .Some(a) { take_account(mut l, a) }
@@ -459,7 +463,7 @@ fn on_session(mut l: Link, c: Channel, text: str) {
     }
 }
 
-fn copy_session(s: Session2) -> Session2 { Session2 { channel: s.channel.clone(), peer: s.peer.clone(), peer_name: s.peer_name.clone(), app: s.app.clone(), accounts: s.accounts.clone(), until: s.until } }
+fn copy_session(s: Session2) -> Session2 { Session2 { channel: s.channel.clone(), peer: s.peer.clone(), peer_name: s.peer_name.clone(), app: s.app.clone(), accounts: s.accounts.clone(), until: s.until, changed: s.changed } }
 
 // Standing in for a wallet.
 
@@ -635,6 +639,7 @@ fn phone_keep(l: Link) -> str {
         w.key("name"); w.str(s.peer_name)
         w.key("app"); w.str(s.app)
         w.key("until"); w.u64(s.until)
+        w.key("changed"); w.i64(s.changed)
         w.key("accounts"); w.begin_array(); for a in s.accounts { w.str(a) }; w.end_array()
         w.end_object()
     }
@@ -667,7 +672,7 @@ fn phone_restore(mut l: Link, text: str) {
         let app = text_at(s, "app")
         if !is_app_link(app) { app = "" }
         if key.len() == 32 && until > l.clock && !accounts.is_empty() {
-            l.phone.live = .Some(Session2 { channel: channel_from(key), peer: text_at(s, "peer"), peer_name: text_at(s, "name"), app, accounts, until })
+            l.phone.live = .Some(Session2 { channel: channel_from(key), peer: text_at(s, "peer"), peer_name: text_at(s, "name"), app, accounts, until, changed: whole_number(s, "changed") })
         }
     }
     let waiting = v.get_view("waiting")

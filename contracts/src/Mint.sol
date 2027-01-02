@@ -23,6 +23,13 @@ contract Mint is ERC721, ERC2981, IERC4906, Ownable2Step {
     error ZeroQuantity();
     error Locked();
     error NothingToLock();
+    error BadSetup();
+    error ZeroAddress();
+    error RoyaltyTooHigh();
+    error CannotRenounce();
+
+    /// The most the royalty can ever be: 10%.
+    uint96 public constant MAX_ROYALTY = 1000;
 
     uint256 public immutable maxSupply;
     uint256 public immutable maxPerWallet;
@@ -42,6 +49,7 @@ contract Mint is ERC721, ERC2981, IERC4906, Ownable2Step {
 
     event PhaseSet(Phase phase);
     event ContractURIUpdated();
+    event MetadataLocked();
 
     /// Everything the collection starts with, set in the transaction that deploys it. Minting starts closed.
     struct Setup {
@@ -59,6 +67,8 @@ contract Mint is ERC721, ERC2981, IERC4906, Ownable2Step {
     }
 
     constructor(Setup memory s) ERC721(s.name, s.symbol) Ownable(s.owner) {
+        if (s.maxSupply == 0 || s.maxPerWallet == 0) revert BadSetup();
+        if (s.royalty > MAX_ROYALTY) revert RoyaltyTooHigh();
         maxSupply = s.maxSupply;
         maxPerWallet = s.maxPerWallet;
         provenance = s.provenance;
@@ -153,13 +163,16 @@ contract Mint is ERC721, ERC2981, IERC4906, Ownable2Step {
 
     /// What marketplaces are asked to pay on each sale: 500 is 5%. They decide whether to.
     function setRoyalty(address to, uint96 hundredths) external onlyOwner {
+        if (hundredths > MAX_ROYALTY) revert RoyaltyTooHigh();
         if (hundredths == 0) _deleteDefaultRoyalty();
         else _setDefaultRoyalty(to, hundredths);
     }
 
+    /// Fixes where the pieces' files are, for good. The collection's own page can still change.
     function lockMetadata() external onlyOwner {
         if (bytes(base).length == 0) revert NothingToLock();
         metadataLocked = true;
+        emit MetadataLocked();
     }
 
     function reserve(address to, uint256 quantity) external onlyOwner {
@@ -168,6 +181,12 @@ contract Mint is ERC721, ERC2981, IERC4906, Ownable2Step {
     }
 
     function withdraw(address payable to) external onlyOwner {
+        if (to == address(0)) revert ZeroAddress();
         Address.sendValue(to, address(this).balance);
+    }
+
+    /// Without an owner, nobody could take out the money. Hand it to someone else with `transferOwnership`.
+    function renounceOwnership() public view override onlyOwner {
+        revert CannotRenounce();
     }
 }

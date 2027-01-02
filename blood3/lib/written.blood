@@ -1,0 +1,559 @@
+namespace blood3
+
+// Contracts described in plain text, the way Solidity writes them:
+//
+//     function price() view returns (uint256)
+//     event Transfer(address indexed from, address indexed to, uint256 indexed id)
+//
+// The text may come from anywhere, so nothing in here traps and everything has a limit.
+
+/// The text can't be read, and why, in words for whoever wrote it.
+@derive(Eq, Show)
+pub struct BadText { why: str, line: u64 }
+
+/// What a line describes.
+@derive(Copy, Eq, Show)
+pub enum What { Function, Event, Error, Constructor }
+
+/// One argument, result or field.
+@derive(Eq, Show)
+pub struct Arg {
+    /// Empty if the text doesn't name it.
+    name: str,
+    kind: Kind,
+    indexed: bool,
+    /// The struct's name, if it has one.
+    struct_name: str,
+    /// The struct's own fields.
+    parts: Vec<Arg>,
+}
+
+/// A function, event, error or constructor, from `written`.
+@derive(Eq, Show)
+pub struct Written {
+    what: What,
+    name: str,
+    inputs: Vec<Arg>,
+    outputs: Vec<Arg>,
+    /// `view`, `pure`, `payable` or `nonpayable`.
+    mutability: str,
+    anonymous: bool,
+}
+
+// Splitting the text up.
+
+@derive(Copy, Eq)
+enum MarkKind { Word, Digits, Sign }
+
+struct Mark { kind: MarkKind, text: str, line: u64 }
+
+/// Real contracts are far below all of these.
+const MOST_TEXT: u64 = 500_000
+const MOST_TYPES: u64 = 20_000
+const DEEPEST: u64 = 12
+
+fn starts_word(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_' || b == '$' }
+
+fn marks_in(text: str) -> Vec<Mark> fails { BadText } {
+    if text.len() > MOST_TEXT { fail BadText { why: "the text is too long", line: 1 } }
+    let out: Vec<Mark> = []
+    let line: u64 = 1
+    let i: u64 = if text.starts_with("\u{feff}") { 3 } else { 0 }
+    while i < text.len() {
+        let b = text.byte(i)
+        let next: u8 = if i + 1 < text.len() { text.byte(i + 1) } else { 0 }
+        if b == '\n' { line += 1; i += 1; continue }
+        if b == ' ' || b == '\t' || b == '\r' { i += 1; continue }
+        if b == '/' && next == '/' { while i < text.len() && text.byte(i) != '\n' { i += 1 }; continue }
+        if b == '/' && next == '*' {
+            // The star in `/*` doesn't also close it.
+            let least = i + 3
+            i += 2
+            while i < text.len() && !(i >= least && text.byte(i) == '/' && text.byte(i - 1) == '*') { if text.byte(i) == '\n' { line += 1 }; i += 1 }
+            i += 1
+            continue
+        }
+        let from = i
+        if starts_word(b) {
+            while i < text.len() && (starts_word(text.byte(i)) || text.byte(i) >= '0' && text.byte(i) <= '9') { i += 1 }
+            out.push(Mark { kind: .Word, text: text[from..i].clone(), line })
+        } else if b >= '0' && b <= '9' {
+            while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' { i += 1 }
+            out.push(Mark { kind: .Digits, text: text[from..i].clone(), line })
+        } else if b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == ',' || b == ';' || b == '.' {
+            i += 1
+            out.push(Mark { kind: .Sign, text: text[from..i].clone(), line })
+        } else if b > 32 && b < 127 { fail BadText { why: "\"${text[from..from + 1]}\" doesn't belong here", line }
+        } else { fail BadText { why: "there's a character here that isn't plain text", line } }
+    }
+    out
+}
+
+/// Where a struct's fields start.
+struct StructAt { name: str, at: u64 }
+
+struct Reader { marks: Vec<Mark>, at: u64, structs: Vec<StructAt>, types: u64 }
+
+fn Reader.peek(r: Reader) -> str { if r.at < r.marks.len() { r.marks[r.at].text.clone() } else { "" } }
+fn Reader.is_word(r: Reader) -> bool { r.at < r.marks.len() && r.marks[r.at].kind == .Word }
+fn Reader.line(r: Reader) -> u64 { if r.marks.is_empty() { 1 } else { r.marks[std.num.min(r.at, r.marks.len() - 1)].line } }
+
+/// Step over `text` if it's next.
+fn Reader.skip(mut r: Reader, text: str) -> bool { if r.at < r.marks.len() && r.marks[r.at].text == text { r.at += 1; true } else { false } }
+
+/// What's next, for a message.
+fn Reader.seen(r: Reader) -> str {
+    let s = r.peek()
+    if s.is_empty() { return "the end" }
+    "\"${short_word(s)}\""
+}
+
+fn short_word(s: str) -> str { if s.len() > 40 { "${s[0..40]}..." } else { s.clone() } }
+
+fn Reader.bad(r: Reader, why: str) -> BadText { BadText { why: why.clone(), line: r.line() } }
+
+fn Reader.need(mut r: Reader, text: str) fails { BadText } { if !r.skip(text) { fail r.bad("expected \"$text\", but found ${r.seen()}") } }
+
+/// Words that can't name anything.
+const SPOKEN_FOR: [str; 23] = ["function", "event", "struct", "constructor", "returns", "indexed", "anonymous", "memory", "calldata", "storage", "view", "pure", "payable", "external", "public", "internal", "private", "address", "bool", "string", "bytes", "tuple", "mapping"]
+
+fn Reader.name(mut r: Reader, of: str) -> str fails { BadText } {
+    let s = r.peek()
+    if !r.is_word() { fail r.bad("expected the name of $of, but found ${r.seen()}") }
+    for w in SPOKEN_FOR { if w == s { fail r.bad("\"$s\" can't be the name of $of") } }
+    r.at += 1
+    s
+}
+
+// Types.
+
+/// How many words a type takes at least, so a fixed array can't ask for more than exists.
+fn words_in(k: Kind) -> u64 {
+    match k {
+        .Array { of, n } => if n > MAX_ITEMS { MAX_ITEMS + 1 } else { std.num.min(words_in(of[0]) * n, MAX_ITEMS + 1) },
+        .List { of } => words_in(of[0]),
+        .Tuple { of } => {
+            let sum: u64 = 0
+            for x in of { sum = std.num.min(sum + words_in(x), MAX_ITEMS + 1) }
+            sum
+        },
+        _ => 1,
+    }
+}
+
+/// A type that stands on its own, such as `uint8`.
+fn simple_kind(name: str) -> Option<Kind> {
+    if name == "tuple" || name == "function" { return .None }
+    let k: Option<Kind> = try kind_of(name, [])
+    let .Some(found) = k else { return .None }
+    // `uint08` isn't a type.
+    if name == "uint" || name == "int" || found.name() == name { .Some(found) } else { .None }
+}
+
+/// The fields between brackets, up to `end`. The opening one has been read.
+fn Reader.args(mut r: Reader, can_index: bool, depth: u64) -> Vec<Arg> fails { BadText } {
+    let out: Vec<Arg> = []
+    if r.skip(")") { return out }
+    loop {
+        let a = r.arg(can_index, depth)?
+        out.push(a)
+        if r.skip(")") { return out }
+        if !r.skip(",") { fail r.bad("expected \",\" or \")\", but found ${r.seen()}") }
+    }
+}
+
+fn Reader.arg(mut r: Reader, can_index: bool, depth: u64) -> Arg fails { BadText } {
+    let out = r.type_(depth)?
+    loop {
+        if r.skip("indexed") {
+            if !can_index { fail r.bad("only an event's own values can be indexed") }
+            out.indexed = true
+        } else if !(r.skip("memory") || r.skip("calldata") || r.skip("storage")) { break }
+    }
+    if r.is_word() { out.name = r.name("a value")? }
+    out
+}
+
+fn kinds_in(args: Vec<Arg>) -> Vec<Kind> {
+    let out: Vec<Kind> = []
+    for a in args { out.push(a.kind.clone()) }
+    out
+}
+
+/// A type with no name yet: `uint256`, `(address,bool)[]`, `Order[2]`.
+fn Reader.type_(mut r: Reader, depth: u64) -> Arg fails { BadText } {
+    if depth > DEEPEST { fail r.bad("these types are nested too deeply") }
+    r.types += 1
+    if r.types > MOST_TYPES { fail r.bad("there are too many types here") }
+    let out = Arg { name: "", kind: .Bool, indexed: false, struct_name: "", parts: [] }
+    let word = r.peek()
+    if word == "tuple" { r.at += 1; if r.peek() != "(" { fail r.bad("expected \"(\" after \"tuple\", but found ${r.seen()}") } }
+    if r.skip("(") {
+        out.parts = r.args(false, depth + 1)?
+        if out.parts.is_empty() { fail r.bad("a tuple needs at least one type in it") }
+        out.kind = .Tuple { of: kinds_in(out.parts) }
+    } else {
+        if !r.is_word() { fail r.bad("expected a type, but found ${r.seen()}") }
+        r.at += 1
+        if simple_kind(word) is .Some(k) {
+            out.kind = k.clone()
+            if word == "address" { let _ = r.skip("payable") }
+        } else {
+            // `Shop.Order` is the struct `Order`.
+            while r.skip(".") {
+                word = r.peek()
+                if !r.is_word() { fail r.bad("expected a struct's name, but found ${r.seen()}") }
+                r.at += 1
+            }
+            out.parts = r.struct_fields(word, depth)?
+            out.struct_name = word.clone()
+            out.kind = .Tuple { of: kinds_in(out.parts) }
+        }
+    }
+    let deep = depth
+    while r.skip("[") {
+        deep += 1
+        if deep > DEEPEST { fail r.bad("these types are nested too deeply") }
+        if r.skip("]") { out.kind = .List { of: [out.kind.clone()] }; continue }
+        let size = r.peek()
+        let n: Option<u64> = try std.num.parse_u64(size)
+        let count = n ?? 0
+        if r.at >= r.marks.len() || r.marks[r.at].kind != .Digits || count == 0 { fail r.bad("an array's length has to be a number from 1, not ${r.seen()}") }
+        r.at += 1
+        r.need("]")?
+        out.kind = .Array { of: [out.kind.clone()], n: count }
+        if words_in(out.kind) > MAX_ITEMS { fail r.bad("this array is too long") }
+    }
+    out
+}
+
+/// A struct's fields, read from where it was written each time it's used.
+fn Reader.struct_fields(mut r: Reader, name: str, depth: u64) -> Vec<Arg> fails { BadText } {
+    let from: Option<u64> = .None
+    for p in r.structs { if p.name == name { from = .Some(p.at) } }
+    let .Some(start) = from else { r.at -= 1; fail r.bad("there's no type called \"${short_word(name)}\". If it's a struct, write it out too. If it's an enum, use uint8. If it's a contract, use address") }
+    let back = r.at
+    r.at = start
+    let out: Vec<Arg> = []
+    while !r.skip("}") {
+        let f = r.type_(depth + 1)?
+        f.name = r.name("a field")?
+        r.need(";")?
+        out.push(f)
+    }
+    if out.is_empty() { fail r.bad("the struct \"${short_word(name)}\" has nothing in it") }
+    r.at = back
+    out
+}
+
+/// Note where each struct is, so they can be used before they're written.
+fn Reader.find_structs(mut r: Reader) fails { BadText } {
+    for i in 0..r.marks.len() {
+        if r.marks[i].kind != .Word || r.marks[i].text != "struct" { continue }
+        r.at = i + 1
+        let name = r.name("a struct")?
+        if simple_kind(name) is .Some(_) { fail r.bad("\"$name\" can't be the name of a struct") }
+        for p in r.structs { if p.name == name { fail r.bad("there are two structs called \"${short_word(name)}\"") } }
+        r.need("{")?
+        r.structs.push(StructAt { name, at: r.at })
+    }
+    r.at = 0
+}
+
+// Whole lines.
+
+/// The next function, event, error or constructor. `None` at the end of the text.
+fn Reader.next(mut r: Reader) -> Option<Written> fails { BadText } {
+    loop {
+        if r.skip(";") { continue }
+        if r.at >= r.marks.len() { return .None }
+        if r.skip("struct") {
+            let name = r.name("a struct")?
+            let _ = r.struct_fields(name, 0)?
+            while !r.skip("}") { r.at += 1 }
+            continue
+        }
+        // These take nothing and can't be called by name.
+        if r.peek() == "receive" || r.peek() == "fallback" {
+            r.at += 1
+            while r.at < r.marks.len() && !r.starts_line() { r.at += 1 }
+            continue
+        }
+        break
+    }
+    let what: What = match r.peek() {
+        "function" => .Function,
+        "event" => .Event,
+        "error" => .Error,
+        "constructor" => .Constructor,
+        _ => fail r.bad("expected \"function\", \"event\", \"error\", \"struct\" or \"constructor\", but found ${r.seen()}"),
+    }
+    r.at += 1
+    let out = Written { what, name: "", inputs: [], outputs: [], mutability: "nonpayable", anonymous: false }
+    if what != .Constructor { out.name = r.name(match what { .Event => "an event", .Error => "an error", _ => "a function" })? }
+    r.need("(")?
+    out.inputs = r.args(what == .Event, 0)?
+    if what == .Event {
+        out.anonymous = r.skip("anonymous")
+        let marked: u64 = 0
+        for a in out.inputs { if a.indexed { marked += 1 } }
+        if marked > (if out.anonymous { 4 } else { 3 }) { fail r.bad("\"${short_word(out.name)}\" has too many indexed values") }
+    }
+    if what == .Function || what == .Constructor { r.endings(mut out)? }
+    if r.at < r.marks.len() && r.peek() != ";" && !r.starts_line() { fail r.bad("${r.seen()} doesn't belong here") }
+    .Some(out)
+}
+
+fn Reader.starts_line(r: Reader) -> bool {
+    for w in ["function", "event", "error", "struct", "constructor", "receive", "fallback"] { if r.peek() == w { return true } }
+    false
+}
+
+/// What follows the arguments: `external view returns (uint256)`.
+fn Reader.endings(mut r: Reader, mut out: Written) fails { BadText } {
+    let said = false
+    loop {
+        let w = r.peek()
+        match w {
+            "view" | "pure" | "payable" | "nonpayable" => {
+                if said { fail r.bad("\"${out.mutability}\" and \"$w\" can't both be true") }
+                said = true
+                out.mutability = w
+                r.at += 1
+            },
+            "external" | "public" | "virtual" | "override" => r.at += 1,
+            _ => break,
+        }
+    }
+    if out.what == .Function && r.skip("returns") {
+        r.need("(")?
+        out.outputs = r.args(false, 0)?
+        if out.outputs.is_empty() { fail r.bad("\"returns\" needs at least one type") }
+    }
+}
+
+/// Read a whole file of lines. Structs can be used by name, before or after they're written. Comments,
+/// semicolons and words such as `external` and `calldata` are fine, so most of a Solidity interface can be
+/// pasted in as it is.
+pub fn written_all(text: str) -> Vec<Written> fails { BadText } {
+    let r = Reader { marks: marks_in(text)?, at: 0, structs: [], types: 0 }
+    r.find_structs()?
+    let out: Vec<Written> = []
+    loop {
+        let one = r.next()?
+        let .Some(w) = one else { break }
+        out.push(w.clone())
+    }
+    out
+}
+
+/// Read one line, such as `"function price() view returns (uint256)"`.
+pub fn written(text: str) -> Written fails { BadText } {
+    let all = written_all(text)?
+    if all.is_empty() { fail BadText { why: "there's nothing here", line: 1 } }
+    if all.len() > 1 { fail BadText { why: "there's more than one line here", line: 1 } }
+    all[0].clone()
+}
+
+// Using it.
+
+/// `transfer(address,uint256)`
+pub fn Written.signature(w: Written) -> str {
+    let names: Vec<str> = []
+    for a in w.inputs { names.push(a.kind.name()) }
+    "${w.name}(${std.text.join(names, ",")})"
+}
+
+/// The call's data. `None` if a value doesn't fit its type, or this isn't a function.
+pub fn Written.data(w: Written, values: Vec<Value>) -> Option<Vec<u8>> { if w.what == .Function { call_data(w.signature(), kinds_in(w.inputs), values) } else { .None } }
+
+/// The answer's bytes, for when something else is going to read them.
+fn whole_answer(move data: Vec<u8>) -> Option<Vec<u8>> { if data.is_empty() { .None } else { .Some(move data) } }
+fn no_answer(move data: Vec<u8>) -> Option<Vec<u8>> { let _ = data; .None }
+
+/// A question for the contract at `to`. It answers in bytes: give them to `Written.answer`. `Link.call` does both.
+pub fn Written.read(w: Written, to: Address, values: Vec<Value>) -> Read<Vec<u8>> { Read { to, data: w.data(values), answer: whole_answer } }
+
+/// What the answer's bytes say, one value for each thing the function returns. `None` if they don't fit.
+pub fn Written.answer(w: Written, data: [u8]) -> Option<Vec<Value>> {
+    let out: Option<Vec<Value>> = try decode(kinds_in(w.outputs), data)
+    out
+}
+
+/// Ask the contract at `to`, and read its answer. `None` until it has answered.
+pub fn Link.call(mut l: Link, to: Address, w: Written, values: Vec<Value>) -> Option<Vec<Value>> { let c = l.chain.clone(); l.call_on(c, to, w, values) }
+
+/// `call` on another chain.
+pub fn Link.call_on(mut l: Link, c: Chain, to: Address, w: Written, values: Vec<Value>) -> Option<Vec<Value>> {
+    let read = w.read(to, values)
+    let .Some(data) = l.get_on(c, read) else { return .None }
+    let out = w.answer(data)
+    // So `reads` says it's the wrong contract, as it does for typed ones.
+    if out is .None { let _ = l.get_on(c, Read<Vec<u8>> { to, data: read.data.clone(), answer: no_answer }) }
+    out
+}
+
+/// A transaction to the contract at `to`. Give it to `Link.send`.
+pub fn Written.write(w: Written, to: Address, values: Vec<Value>) -> Write { w.pay(to, values, uint.U256.ZERO) }
+
+/// `write` with coins, for a `payable` function. Any other refuses them.
+pub fn Written.pay(w: Written, to: Address, values: Vec<Value>, wei: uint.U256) -> Write {
+    Write { to, data: if wei.is_zero() || w.mutability == "payable" { w.data(values) } else { .None }, value: wei }
+}
+
+/// Put a new contract on the chain, from its `constructor` line. `code` is its bytecode.
+pub fn Written.deploy(w: Written, code: Vec<u8>, values: Vec<Value>) -> Write {
+    let out = create(code, kinds_in(w.inputs), values)
+    if w.what != .Constructor { out.data = .None }
+    out
+}
+
+/// A value this long is only in the event as a hash.
+fn is_hashed(k: Kind) -> bool { match k { .Bytes | .Text | .List { .. } | .Array { .. } | .Tuple { .. } => true, _ => false } }
+
+/// The event's values in `log`, in the order they're written. `None` if it's another event. An indexed text,
+/// list or struct comes back as its 32-byte hash, which is all the chain keeps.
+pub fn Written.read_log(w: Written, log: Log) -> Option<Vec<Value>> {
+    let out: Option<Vec<Value>> = try take_written(w, log)
+    out
+}
+
+fn take_written(w: Written, log: Log) -> Vec<Value> fails { BadData } {
+    if w.what != .Event { fail BadData {} }
+    let plain: Vec<Kind> = []
+    let topics: u64 = if w.anonymous { 0 } else { 1 }
+    let at = topics
+    for a in w.inputs { if a.indexed { topics += 1 } else { plain.push(a.kind.clone()) } }
+    if log.topics.len() != topics || !w.anonymous && log.topics[0] != topic(w.signature()) { fail BadData {} }
+    let rest = decode(plain, log.data)?
+    let out: Vec<Value> = []
+    let next: u64 = 0
+    for a in w.inputs {
+        if !a.indexed { out.push(rest[next].clone()); next += 1; continue }
+        if log.topics[at].len() != 32 { fail BadData {} }
+        out.push(decode([if is_hashed(a.kind) { .Fixed { size: 32 } } else { a.kind.clone() }], log.topics[at])?[0].clone())
+        at += 1
+    }
+    out
+}
+
+/// Every one of these events that the contract at `at` left in `logs`.
+pub fn Written.events(w: Written, at: Address, logs: Vec<Log>) -> Vec<Vec<Value>> {
+    let out: Vec<Vec<Value>> = []
+    for log in logs { if log.address == at { if w.read_log(log) is .Some(v) { out.push(v.clone()) } } }
+    out
+}
+
+fn same_log(move log: Log) -> Option<Log> { .Some(move log) }
+
+/// A search for this event. `wants` has one entry for each indexed value, in order, and `.None` matches
+/// anything. Leave it empty to match them all. Indexed lists and structs can't be searched for. If `wants`
+/// doesn't fit the event, the search finds nothing. `Link.past_of` reads what this finds.
+pub fn Written.search(w: Written, at: Address, wants: Vec<Option<Value>>) -> Search<Log> {
+    let topics: Vec<Option<Vec<u8>>> = []
+    if !w.anonymous { topics.push(.Some(topic(w.signature()))) }
+    let n: u64 = 0
+    for a in w.inputs {
+        if !a.indexed { continue }
+        let mark: Option<Vec<u8>> = .None
+        if n < wants.len() { if wants[n] is .Some(v) { mark = .Some(topic_for(a.kind, v)) } }
+        topics.push(mark)
+        n += 1
+    }
+    if w.what != .Event || !wants.is_empty() && wants.len() != n { topics = [.Some([])] }
+    Search { at, topics, read: same_log }
+}
+
+/// The topic that stands for a value, or nothing if there can't be one.
+fn topic_for(k: Kind, v: Value) -> Vec<u8> {
+    if k == .Bytes || k == .Text { if v is .Bytes { v: raw } { return hash(raw) }; return [] }
+    if is_hashed(k) { return [] }
+    topic_of(k, v) ?? []
+}
+
+/// Past events of this kind, and new ones as they happen. See `Written.search` for `wants`.
+pub fn Link.past_of(mut l: Link, at: Address, w: Written, wants: Vec<Option<Value>>, since: Since) -> Past<Vec<Value>> { let c = l.chain.clone(); l.past_of_on(c, at, w, wants, since) }
+
+/// `past_of` on another chain.
+pub fn Link.past_of_on(mut l: Link, c: Chain, at: Address, w: Written, wants: Vec<Option<Value>>, since: Since) -> Past<Vec<Value>> {
+    let got = l.past_on(c, w.search(at, wants), since)
+    let found: Vec<Found<Vec<Value>>> = []
+    for f in got.found { if w.read_log(f.event) is .Some(v) { found.push(Found { event: v.clone(), block: f.block, tx: f.tx.clone() }) } }
+    Past { found, complete: got.complete, stuck: got.stuck }
+}
+
+/// What the contract's error holds, if `data` is this one. `data` comes from `Failure.Refused`.
+pub fn Written.reason(w: Written, data: [u8]) -> Option<Vec<Value>> {
+    if w.what != .Error || data.len() < 4 || data[0..4] != selector(w.signature()) { return .None }
+    let out: Option<Vec<Value>> = try decode(kinds_in(w.inputs), data[4..data.len()])
+    out
+}
+
+/// The value called `name`, from what `answer`, `read_log` or `reason` gave back.
+pub fn Written.pick(w: Written, values: Vec<Value>, name: str) -> Option<Value> {
+    let names = if w.what == .Function { w.outputs.clone() } else { w.inputs.clone() }
+    for i in 0..std.num.min(names.len(), values.len()) { if names[i].name == name { return .Some(values[i].clone()) } }
+    .None
+}
+
+// Blood values as Solidity ones. `of_u64` and `of_text` are in abi.blood.
+
+pub fn of_u256(x: uint.U256) -> Value { .Number { v: x } }
+pub fn of_signed(x: Signed) -> Value { .Number { v: x.raw } }
+pub fn of_address(a: Address) -> Value { .Address { v: a } }
+pub fn of_bool(b: bool) -> Value { .Bool { v: b } }
+/// `bytes` and `bytes32` and the like.
+pub fn of_bytes(b: [u8]) -> Value { .Bytes { v: b.to_vec() } }
+/// A list, an array or a struct.
+pub fn of_many(all: Vec<Value>) -> Value { .Many { v: all.clone() } }
+
+// The same lines as a JSON ABI.
+
+fn json_kind(k: Kind) -> str {
+    match k {
+        .List { of } => "${json_kind(of[0])}[]",
+        .Array { of, n } => "${json_kind(of[0])}[$n]",
+        .Tuple { .. } => "tuple",
+        _ => k.name(),
+    }
+}
+
+fn put_args(mut w: std.json.Writer, args: Vec<Arg>, in_event: bool) {
+    w.begin_array()
+    for a in args {
+        w.begin_object()
+        w.key("name"); w.str(a.name)
+        w.key("type"); w.str(json_kind(a.kind))
+        if !a.struct_name.is_empty() { w.key("internalType"); w.str("struct ${a.struct_name}") }
+        if !a.parts.is_empty() { w.key("components"); put_args(mut w, a.parts, false) }
+        if in_event { w.key("indexed"); w.bool(a.indexed) }
+        w.end_object()
+    }
+    w.end_array()
+}
+
+/// Lines of text as the JSON ABI other tools take.
+pub fn abi_json(text: str) -> str fails { BadText } {
+    let all = written_all(text)?
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for x in all {
+        w.begin_object()
+        w.key("type"); w.str(match x.what { .Function => "function", .Event => "event", .Error => "error", .Constructor => "constructor" })
+        if x.what != .Constructor { w.key("name"); w.str(x.name) }
+        w.key("inputs"); put_args(mut w, x.inputs, x.what == .Event)
+        if x.what == .Function { w.key("outputs"); put_args(mut w, x.outputs, false) }
+        if x.what == .Function || x.what == .Constructor { w.key("stateMutability"); w.str(x.mutability) }
+        if x.what == .Event { w.key("anonymous"); w.bool(x.anonymous) }
+        w.end_object()
+    }
+    w.end_array()
+    std.json.Writer.finish(move w)
+}
+
+/// Whether a file is lines of text, and not a JSON ABI.
+fn is_lines(s: str) -> bool { let t = s.trim(); !t.starts_with("[") && !t.starts_with("{") && !t.is_empty() }
+
+fn lines_as_json(text: str, source: str) -> str fails { CannotBind } {
+    abi_json(text) catch { BadText { why, line } => fail CannotBind { why: "$source isn't JSON, and line $line doesn't read as Solidity either: $why" } }
+}

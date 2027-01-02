@@ -13,6 +13,10 @@ pub struct Chain {
     symbol: str = "ETH",
     /// Other RPCs, used in turn when the first one stops answering.
     backups: Vec<str> = [],
+    /// Where its Multicall3 is, if reads may be grouped through it. See `Chain.with_multicall`.
+    multicall: Option<Address> = .None,
+    /// Whether one group may ask several contracts. See `Chain.with_mixed_reads`.
+    mixed: bool = false,
 }
 
 /// The same chain, with other RPCs to fall back on.
@@ -21,8 +25,8 @@ pub fn Chain.backed_by(c: Chain, others: Vec<str>) -> Chain { let out = c.clone(
 /// Every RPC of this chain, in order.
 pub fn Chain.rpcs(c: Chain) -> Vec<str> { let out = [c.rpc.clone()]; for b in c.backups { out.push(b.clone()) }; out }
 
-pub fn ethereum(rpc: str) -> Chain { Chain { id: 1, name: "Ethereum", rpc: rpc.clone(), explorer: "https://etherscan.io" } }
-pub fn sepolia(rpc: str) -> Chain { Chain { id: 11155111, name: "Sepolia", rpc: rpc.clone(), explorer: "https://sepolia.etherscan.io" } }
+pub fn ethereum(rpc: str) -> Chain { Chain { id: 1, name: "Ethereum", rpc: rpc.clone(), explorer: "https://etherscan.io", multicall: Address.parse(MULTICALL3) } }
+pub fn sepolia(rpc: str) -> Chain { Chain { id: 11155111, name: "Sepolia", rpc: rpc.clone(), explorer: "https://sepolia.etherscan.io", multicall: Address.parse(MULTICALL3) } }
 
 /// A wallet the browser offers.
 @derive(Eq, Show)
@@ -139,10 +143,16 @@ enum Ask {
     AddChain,
     Rehearse { epoch: u64 },
     Send,
-    Receipt,
+    Receipt { id: u64, hash: str },
     /// Finding out which nonce was used, then whether something else has used it.
-    SentAs,
-    Nonce,
+    SentAs { id: u64, hash: str },
+    Nonce { id: u64, hash: str },
+    /// Finding what used it instead. See `jobs.blood`.
+    Head { id: u64, hash: str },
+    CountAt { id: u64, hash: str, block: u64 },
+    Body { id: u64, hash: str },
+    /// Several reads in one call. See `multicall.blood`.
+    Group { ids: Vec<u64> },
     Logs { key: str, from: u64, to: u64 },
     Seal { epoch: u64, by: Address, text: str },
 }
@@ -154,6 +164,8 @@ struct Pending {
     /// Which of the chain's RPCs it went to, and how many it has tried.
     line: u64,
     tries: u64,
+    /// It can't join a group.
+    lone: bool,
 }
 
 /// The RPCs of one chain, and the one in use. Requests are filed under the first.
@@ -173,6 +185,8 @@ struct Slot {
     rpc: str,
     /// Nice to have: the page still counts as loaded without it.
     soft: bool,
+    /// Never grouped with others. ENS needs to be asked directly.
+    alone: bool,
 }
 
 /// A page's connection to wallets and a chain. It asks for what the page uses, keeps the answers
@@ -191,12 +205,12 @@ pub struct Link {
     ticks: u64,
     slots: Vec<Slot>,
     routes: Vec<Route>,
+    groups: Vec<Group>,
     scans: Vec<Scan>,
     phone: Phone,
-    /// Who sent the open transaction, and with which nonce.
-    sent_by: Option<Address>,
-    sent_as: Option<u64>,
-    gone: u64,
+    /// Every transaction, and the newest one's id. `now` and `made` repeat what the newest is doing.
+    jobs: Vec<Watch>,
+    front: u64,
     write: Option<Write>,
     now: Tx,
     made: Option<Created>,
@@ -230,7 +244,7 @@ const REFRESH_EVERY: u64 = 3
 pub fn Link.new(chain: Chain) -> Link {
     let l = Link {
         chain: chain.clone(), offered: [], solo: false, chosen: "", connecting: false, who: .None, on_chain: .None, epoch: 0, round: 0, ticks: 0,
-        slots: [], routes: [], scans: [], phone: Phone.new(), sent_by: .None, sent_as: .None, gone: 0, write: .None, now: .None, made: .None, seal: .None, clock: 0, host: "", page: "", problem: .None, next_id: 1, pending: [], calls: [],
+        slots: [], routes: [], groups: [], scans: [], phone: Phone.new(), jobs: [], front: 0, write: .None, now: .None, made: .None, seal: .None, clock: 0, host: "", page: "", problem: .None, next_id: 1, pending: [], calls: [],
     }
     know(mut l, chain)
     l
@@ -242,12 +256,13 @@ fn ask_at(mut l: Link, via: str, rpc: str, method: str, params: str, move why: A
     let id = l.next_id
     l.next_id += 1
     let call = Call { id, via: via.clone(), method: method.clone(), params: params.clone(), rpc: if via == "rpc" { rpc.clone() } else { "" } }
-    l.pending.push(Pending { id, ask: move why, call: call.clone(), line: route_at(l, call.rpc), tries: 1 })
+    l.pending.push(Pending { id, ask: move why, call: call.clone(), line: route_at(l, call.rpc), tries: 1, lone: false })
     l.calls.push(call)
 }
 
-/// Remember a chain's backups.
+/// Remember a chain's backups, and whether its reads can be grouped.
 fn know(mut l: Link, c: Chain) {
+    know_group(mut l, c)
     if c.backups.is_empty() { return }
     for r in l.routes { if r.main == c.rpc { return } }
     l.routes.push(Route { main: c.rpc.clone(), all: c.rpcs(), at: 0 })
@@ -266,7 +281,17 @@ fn is_outage(v: std.json.Value) -> bool {
     let c = v.get_view("code")
     if c is .Some(x) { code = x.as_i64() ?? 0 }
     let words = std.text.ascii_lower_str(text_at(v, "message"))
-    code == 0 && !words.contains("revert") || code == -32005 || code == 429 || words.contains("rate limit") || words.contains("too many requests")
+    // 23 is what browsers call a request that took too long.
+    code == 0 && !words.contains("revert") || code == 23 || is_busy_rpc(v)
+}
+
+/// Whether the RPC is telling us to slow down.
+fn is_busy_rpc(v: std.json.Value) -> bool {
+    let code: i64 = 0
+    let c = v.get_view("code")
+    if c is .Some(x) { code = x.as_i64() ?? 0 }
+    let words = std.text.ascii_lower_str(text_at(v, "message"))
+    code == -32005 || code == 429 || words.contains("rate limit") || words.contains("too many requests")
 }
 
 /// Send a failed request to the next RPC. Hands it back if there's nobody left to ask.
@@ -281,7 +306,7 @@ fn reroute(mut l: Link, move p: Pending) -> Option<Pending> {
         let call = p.call.clone()
         call.id = id
         l.calls.push(call.clone())
-        l.pending.push(Pending { id, ask: move p.ask, call, line: l.routes[i].at, tries: p.tries + 1 })
+        l.pending.push(Pending { id, ask: move p.ask, call, line: l.routes[i].at, tries: p.tries + 1, lone: true })
         return .None
     }
     .Some(move p)
@@ -298,11 +323,11 @@ fn look_at(mut l: Link, via: str, rpc: str, method: str, params: str, soft: bool
     for i in 0..l.slots.len() {
         if l.slots[i].key == key {
             l.slots[i].round = l.round
-            if !soft { l.slots[i].soft = false }
+            if !soft { l.slots[i].soft = false } else { l.slots[i].alone = true }
             return Seen { answer: l.slots[i].answer.clone(), failed: l.slots[i].failed }
         }
     }
-    l.slots.push(Slot { key, via: via.clone(), method: method.clone(), params: params.clone(), round: l.round, answer: .None, failed: false, odd: false, waiting: false, rpc: rpc.clone(), soft })
+    l.slots.push(Slot { key, via: via.clone(), method: method.clone(), params: params.clone(), round: l.round, answer: .None, failed: false, odd: false, waiting: false, rpc: rpc.clone(), soft, alone: soft })
     Seen { answer: .None, failed: false }
 }
 
@@ -458,7 +483,7 @@ pub fn Link.use_chain(mut l: Link, c: Chain) {
     if l.is_busy() || l.chain == c { return }
     know(mut l, c)
     l.chain = c.clone()
-    l.now = .None
+    put_away(mut l)
     l.seal = .None
     l.problem = .None
 }
@@ -466,6 +491,13 @@ pub fn Link.use_chain(mut l: Link, c: Chain) {
 fn ask_chain(mut l: Link) {
     let epoch = l.epoch
     ask(mut l, "wallet", "eth_chainId", "[]", .Chain { epoch })
+}
+
+/// The wallet has just said where it is, so an older answer that's still coming doesn't count.
+fn drop_chain_asks(mut l: Link) {
+    let ids: Vec<u64> = []
+    for p in l.pending { if p.ask is .Chain { .. } { ids.push(p.id) } }
+    for id in ids { if pending_at(l, id) is .Some(i) { let _: Option<Pending> = try l.pending.remove(i) } }
 }
 
 fn take_account(mut l: Link, accounts: std.json.Value) {
@@ -493,7 +525,7 @@ pub fn Link.created(l: Link) -> Option<Created> { l.made }
 pub fn Link.is_busy(l: Link) -> bool { if l.seal == .Waiting { return true }; match l.now { .None | .Done { .. } => false, _ => true } }
 
 /// Put a finished transaction or signature away.
-pub fn Link.clear(mut l: Link) { if !l.is_busy() { l.now = .None; l.seal = .None; l.problem = .None; refresh(mut l) } }
+pub fn Link.clear(mut l: Link) { if !l.is_busy() { put_away(mut l); l.seal = .None; l.problem = .None; refresh(mut l) } }
 
 /// Why the last thing didn't work, until something new is tried.
 pub fn Link.failure(l: Link) -> Option<Failure> { l.problem.clone() }
@@ -501,18 +533,22 @@ pub fn Link.failure(l: Link) -> Option<Failure> { l.problem.clone() }
 /// `failure` in words.
 pub fn Link.why(l: Link) -> str {
     let .Some(f) = l.problem.clone() else { return "" }
+    words(f, l.chain, l.swap())
+}
+
+fn words(f: Failure, c: Chain, swap: Option<Swap>) -> str {
     match f {
         .Cancelled => "You cancelled it in your wallet. Nothing was sent.",
         .WalletBusy => "Your wallet already has a request open. Check its window.",
-        .NotEnough => "This wallet doesn't have enough ${l.chain.symbol} for the price plus the network fee.",
+        .NotEnough => "This wallet doesn't have enough ${c.symbol} for the price plus the network fee.",
         .Refused { data } => if said(data) is .Some(words) { "The contract said: $words" } else { "The contract refused this, so nothing was sent." },
         .FailedOnChain => "It failed on the network. You only paid the network fee.",
         .WalletChanged => "Your wallet changed. Check the details and try again.",
-        .NotConnected => "Connect a wallet on ${l.chain.name} first.",
-        .Replaced => "This transaction was replaced from your wallet, so it was sped up or cancelled there. Your wallet has the details.",
+        .NotConnected => "Connect a wallet on ${c.name} first.",
+        .Replaced => if swap is .Some(s) { if s.how == .Cancelled { "You cancelled this transaction in your wallet. You only paid the network fee." } else { "Your wallet sent a different transaction in place of this one." } } else { "This transaction was replaced from your wallet, so it was sped up or cancelled there. Your wallet has the details." },
         .NoAnswer => "Your wallet app didn't answer in time. Check it before you try again.",
         .NoRelay => "Can't reach WalletConnect right now. Try again, or use a wallet in this browser.",
-        .NetworkNotShared => "Your wallet app didn't share an account on ${l.chain.name}. Disconnect, then connect again and allow it.",
+        .NetworkNotShared => "Your wallet app didn't share an account on ${c.name}. Disconnect, then connect again and allow it.",
         .BadArguments => "One of the values is out of range.",
         .Other => "That didn't go through. Try again.",
     }
@@ -535,19 +571,16 @@ fn said(data: Vec<u8>) -> Option<str> {
 fn is_ready(l: Link) -> bool { l.who is .Some(_) && l.on_chain == .Some(l.chain.id) }
 
 /// Send a transaction: try it against the node first, then open the wallet, then wait for the network.
-/// Follow it with `tx` and `failure`. Does nothing if one is already open.
+/// Follow it with `tx` and `failure`. Does nothing if one is already open. `start` can have several open.
 pub fn Link.send(mut l: Link, w: Write) {
     if l.is_busy() { return }
-    l.now = .None
+    put_away(mut l)
     l.made = .None
     l.problem = .None
     if !is_ready(l) { l.problem = .Some(.NotConnected); return }
     if w.data is .None { l.problem = .Some(.BadArguments); return }
-    l.write = .Some(w.clone())
-    l.now = .Checking
-    let epoch = l.epoch
-    let params = "[${order_form(l, false)},\"latest\"]"
-    ask(mut l, "rpc", "eth_call", params, .Rehearse { epoch })
+    if !l.can_start() { l.problem = .Some(.Other); return }
+    begin(mut l, w, "", true)
 }
 
 fn order_form(l: Link, for_wallet: bool) -> str {
@@ -581,12 +614,6 @@ pub fn Link.fee(mut l: Link, w: Write) -> Option<uint.U256> {
     let (.Some(g), .Some(p)) = (parse_quantity(gas.answer ?? ""), parse_quantity(price.answer ?? "")) else { return .None }
     let out: Option<uint.U256> = try g.checked_mul(p)
     out
-}
-
-fn give_up(mut l: Link, f: Failure) {
-    l.now = .None
-    l.write = .None
-    l.problem = .Some(f.clone())
 }
 
 // Signatures.
@@ -700,7 +727,9 @@ fn answer(mut l: Link, id: u64, ok: bool, v: std.json.Value) {
             l.slots[i].failed = false
             l.slots[i].odd = false
             l.slots[i].answer = .Some(v.as_str() ?? "")
+            if p.lone { worked_alone(mut l, id) }
         },
+        .Group { ids } => take_group(mut l, p.call.rpc, ids, p.tries, ok, v),
         .Connect { epoch } => {
             if epoch != l.epoch { return }
             if ok { take_account(mut l, v) } else { forget(mut l); l.problem = .Some(explain(v)) }
@@ -722,8 +751,12 @@ fn answer(mut l: Link, id: u64, ok: bool, v: std.json.Value) {
         .AddChain => if ok { ask_chain(mut l) } else { l.problem = .Some(explain(v)) },
         .Rehearse { epoch } => {
             if l.now != .Checking { return }
-            if ok && epoch == l.epoch && is_ready(l) {
-                l.now = .Signing
+            let no = if l.write is .Some(w) { ok && w.said_no(unhex(v.as_str() ?? "") ?? []) } else { false }
+            if no && epoch == l.epoch {
+                give_up(mut l, .Refused { data: [] })
+                refresh(mut l)
+            } else if ok && epoch == l.epoch && is_ready(l) {
+                if job_at(l, l.front) is .Some(i) { set_tx(mut l, i, .Signing) }
                 let params = "[${order_form(l, true)}]"
                 ask(mut l, "wallet", "eth_sendTransaction", params, .Send)
             } else {
@@ -733,7 +766,10 @@ fn answer(mut l: Link, id: u64, ok: bool, v: std.json.Value) {
         },
         .Send => {
             let hash = std.text.ascii_lower_str(v.as_str() ?? "")
-            if ok && hash.len() == 66 && unhex(hash) is .Some(_) { l.now = .Sent { hash, ticks: 0 }; l.sent_by = l.who; l.sent_as = .None; l.gone = 0 } else { give_up(mut l, explain(v)) }
+            if ok && is_hash(hash) { was_sent(mut l, hash) } else if ok {
+                // The wallet said yes, but not what it sent. Nobody should try again before looking.
+                give_up(mut l, .NoAnswer)
+            } else { give_up(mut l, explain(v)) }
         },
         .Seal { epoch, by, text } => {
             if l.seal != .Waiting { return }
@@ -745,28 +781,12 @@ fn answer(mut l: Link, id: u64, ok: bool, v: std.json.Value) {
             l.seal = .Done { by, text, bytes }
         },
         .Logs { key, from, to } => take_logs(mut l, key, from, to, ok, v),
-        .SentAs => {
-            if !ok || v.is_null() || !(l.now is .Sent { .. }) { return }
-            if parse_quantity(text_at(v, "nonce")) is .Some(n) { l.sent_as = .Some(n.to_u64_saturating()) }
-            l.sent_by = Address.parse(std.text.ascii_lower_str(text_at(v, "from")))
-        },
-        .Nonce => {
-            let (.Some(used), .Some(mine)) = (parse_quantity(v.as_str() ?? ""), l.sent_as) else { return }
-            if !ok || !(l.now is .Sent { .. }) { return }
-            // Look more than once: the receipt can lag behind the count.
-            if used.to_u64_saturating() > mine { l.gone += 1 } else { l.gone = 0 }
-            if l.gone >= 4 { give_up(mut l, .Replaced); refresh(mut l) }
-        },
-        .Receipt => {
-            let .Sent { hash, .. } = l.now.clone() else { return }
-            if !ok || v.is_null() { return }
-            if text_at(v, "status") == "0x1" {
-                l.now = .Done { hash, logs: logs_in(v) }
-                if Address.parse(text_at(v, "contractAddress")) is .Some(at) { l.made = .Some(Created { at, block: block_number(parse_quantity(text_at(v, "blockNumber")) ?? uint.U256.ZERO) }) }
-                l.write = .None
-            } else { give_up(mut l, .FailedOnChain) }
-            refresh(mut l)
-        },
+        .SentAs { id: job, hash } => if waits_for(l, job, hash) is .Some(i) { if ok && !v.is_null() { take_sent_as(mut l, i, v) } },
+        .Nonce { id: job, hash } => if waits_for(l, job, hash) is .Some(i) { if ok { take_nonce(mut l, i, v) } },
+        .Receipt { id: job, hash } => if waits_for(l, job, hash) is .Some(i) { if ok && !v.is_null() { take_receipt(mut l, i, hash, v) } },
+        .Head { id: job, hash } => if waits_for(l, job, hash) is .Some(i) { take_head(mut l, i, ok, v) },
+        .CountAt { id: job, hash, block } => if waits_for(l, job, hash) is .Some(i) { take_count(mut l, i, block, ok, v) },
+        .Body { id: job, hash } => if waits_for(l, job, hash) is .Some(i) { take_body(mut l, i, ok, v) },
     }
 }
 
@@ -790,14 +810,10 @@ fn add_form(c: Chain) -> str {
 
 fn tick(mut l: Link) {
     l.ticks += 1
-    if l.now is .Sent { .. } {
-        let .Sent { hash, ticks } = l.now.clone() else { return }
-        l.now = .Sent { hash: hash.clone(), ticks: ticks + 1 }
-        for p in l.pending { if p.ask is .Receipt { return } }
-        ask(mut l, "rpc", "eth_getTransactionReceipt", "[\"$hash\"]", .Receipt)
-        if l.sent_as is .None { ask(mut l, "rpc", "eth_getTransactionByHash", "[\"$hash\"]", .SentAs) }
-        else if l.sent_by is .Some(a) { ask(mut l, "rpc", "eth_getTransactionCount", "[\"${a.lower()}\",\"latest\"]", .Nonce) }
-    } else if l.ticks % REFRESH_EVERY == 0 { refresh(mut l) }
+    tick_jobs(mut l)
+    // A page with one transaction only waits for that.
+    let only = l.now is .Sent { .. } && l.jobs.len() == 1
+    if !only && l.ticks % REFRESH_EVERY == 0 { refresh(mut l) }
 }
 
 /// Ask for what this round of the page used for the first time, and drop what it no longer uses.
@@ -816,7 +832,10 @@ fn settle(mut l: Link) {
 fn take(mut l: Link, msg: std.json.Value) -> bool {
     let time = msg.get_view("now")
     if time is .Some(t) { let n = t.as_i64() ?? 0; if n > 0 { l.clock = n.to_u64() } }
-    match text_at(msg, "kind") {
+    let kind = text_at(msg, "kind")
+    // An extension can call itself anything. This name is the phone's, and the phone doesn't come this way.
+    if text_at(msg, "id") == PHONE && (kind == "wallet" || kind == "resume" || kind == "accounts" || kind == "chain") { return true }
+    match kind {
         "start" => {
             l.host = text_at(msg, "host")
             l.page = text_at(msg, "page")
@@ -837,7 +856,7 @@ fn take(mut l: Link, msg: std.json.Value) -> bool {
             if list is .Some(a) { take_account(mut l, a) }
         },
         "chain" => if l.chosen == text_at(msg, "id") {
-            if parse_quantity(text_at(msg, "chain")) is .Some(n) { l.on_chain = .Some(n.to_u64_saturating()); if l.now == .Checking { l.epoch += 1 } }
+            if parse_quantity(text_at(msg, "chain")) is .Some(n) { drop_chain_asks(mut l); l.on_chain = .Some(n.to_u64_saturating()); if l.now == .Checking { l.epoch += 1 } }
         },
         "replies" => {
             let list = msg.get_view("replies")

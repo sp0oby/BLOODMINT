@@ -1,0 +1,178 @@
+/// The questions this page asks a contract. A connection answers them, and contract.blood picks the connection.
+namespace bloodmint
+
+/// Who can mint right now.
+@derive(Copy, Eq, Show)
+pub enum Open { Nobody, List, Everyone, Over }
+
+/// What the contract says about the sale. `None` means the contract has no such thing, and the page leaves it out.
+@derive(Eq, Show)
+pub struct Sale {
+    open: Open,
+    /// For one piece in the public phase, in wei.
+    price: Option<uint.U256> = .None,
+    /// For one piece in the allowlist phase. `None` if there is no such phase.
+    list_price: Option<uint.U256> = .None,
+    /// How many there will ever be. `None` is an open edition.
+    supply: Option<uint.U256> = .None,
+    minted: Option<uint.U256> = .None,
+    /// The most one wallet can mint in the phase that's open. Zero is no limit.
+    per_wallet: Option<uint.U256> = .None,
+    /// The most in one transaction. Zero is no limit.
+    per_mint: Option<uint.U256> = .None,
+    /// The number of the piece minted last. `None` before the first one, or if the contract doesn't say.
+    newest: Option<uint.U256> = .None,
+    /// Whether the art is out. `None` if only the pieces themselves can tell.
+    revealed: Option<bool> = .None,
+    /// When the next phase opens, in seconds. Zero if the contract has no clock.
+    opens: u64 = 0,
+    /// The allowlist phase has been and gone, though nothing else has opened yet.
+    list_over: bool = false,
+    /// The allowlist phase is open too, next to the public one.
+    list_open: bool = false,
+}
+
+/// How many pieces a wallet has minted.
+@derive(Copy, Eq, Show)
+pub enum Count {
+    /// The answer hasn't come yet.
+    Waiting,
+    /// The contract doesn't keep count. It still enforces its own limit.
+    Unknown,
+    Is { n: uint.U256 },
+}
+
+/// Which parts of the page this contract fills in, known before it has answered anything.
+@derive(Copy, Eq, Show)
+pub struct Shape { minted: bool = true, supply: bool = true, per_wallet: bool = true }
+
+/// One piece changing hands. A mint comes from the zero address.
+@derive(Copy, Eq, Show)
+pub struct Moved { from_: blood3.Address, to: blood3.Address, id: uint.U256 }
+
+/// How the mint page talks to a contract. Only `sale` and `mint` have to be written. The rest fits any ERC-721.
+///
+/// Money rule: `mint` carries exactly what the contract asks for. If that isn't certain, it returns `Err` with the reason in
+/// plain words, and the page shows that instead of a mint button.
+pub trait Connection {
+    /// The sale as it is now. `None` until the contract has answered.
+    fn sale(c: Self, mut link: blood3.Link, at: blood3.Address) -> Option<Sale>
+
+    /// The transaction that mints `quantity` pieces for `who`, in the phase that's open. `proof` is for the allowlist.
+    fn mint(c: Self, mut link: blood3.Link, at: blood3.Address, s: Sale, who: blood3.Address, quantity: u64, proof: Vec<Vec<u8>>) -> Result<blood3.Write, str>
+
+    fn shape(_c: Self) -> Shape { Shape {} }
+
+    /// How many `who` has minted so far.
+    fn minted_by(_c: Self, mut _link: blood3.Link, _at: blood3.Address, _who: blood3.Address) -> Count { .Unknown }
+
+    /// allowlist.txt, hashed the way the contract checks it. Fails with the number of the first bad line.
+    fn read_list(_c: Self, text: str) -> Result<blood3.Allowlist, u64> { blood3.Allowlist.parse(text) }
+
+    /// The contract's own error in plain words, if it's one of them.
+    fn trouble(_c: Self, _data: Vec<u8>) -> Option<str> { .None }
+
+    fn owner_of(_c: Self, at: blood3.Address, id: uint.U256) -> blood3.Read<blood3.Address> { ask_address(at, "ownerOf(uint256)", [.Uint { bits: 256 }], [.Number { v: id }]) }
+    fn token_uri(_c: Self, at: blood3.Address, id: uint.U256) -> blood3.Read<str> { ask_text(at, "tokenURI(uint256)", [.Uint { bits: 256 }], [.Number { v: id }]) }
+
+    /// Past events of pieces going from or to someone.
+    fn moves(_c: Self, at: blood3.Address, from_: Option<blood3.Address>, to: Option<blood3.Address>) -> blood3.Search<Moved> {
+        blood3.Search { at, topics: [.Some(blood3.topic(TRANSFER)), person(from_), person(to), .None], read: read_move }
+    }
+
+    /// The same events in a finished transaction. This is what shows a mint.
+    fn moved(_c: Self, at: blood3.Address, logs: Vec<blood3.Log>) -> Vec<Moved> {
+        let out: Vec<Moved> = []
+        for l in logs { if l.address == at { if read_move(l.clone()) is .Some(m) { out.push(m) } } }
+        out
+    }
+
+    /// What still has to be filled in by hand, in plain words. `build` stops while there's anything here.
+    fn unfinished(_c: Self) -> Vec<str> { [] }
+}
+
+const TRANSFER: str = "Transfer(address,address,uint256)"
+
+fn person(a: Option<blood3.Address>) -> Option<Vec<u8>> { if a is .Some(x) { blood3.topic_of(.Address, .Address { v: x }) } else { .None } }
+
+fn take_move(l: blood3.Log) -> Moved fails { blood3.BadData } {
+    if l.topics.len() != 4 || l.topics[0] != blood3.topic(TRANSFER) { fail blood3.BadData {} }
+    let from_ = blood3.as_address(blood3.decode([.Address], l.topics[1])?[0])?
+    let to = blood3.as_address(blood3.decode([.Address], l.topics[2])?[0])?
+    Moved { from_, to, id: blood3.as_u256(blood3.decode([.Uint { bits: 256 }], l.topics[3])?[0])? }
+}
+
+fn read_move(move l: blood3.Log) -> Option<Moved> {
+    let out: Option<Moved> = try take_move(l)
+    out
+}
+
+// Questions by name, for connections that don't have a generated file.
+
+fn take_number(data: Vec<u8>) -> uint.U256 fails { blood3.BadData } { blood3.as_u256(blood3.decode([.Uint { bits: 256 }], data)?[0])? }
+fn take_flag(data: Vec<u8>) -> bool fails { blood3.BadData } { blood3.as_bool(blood3.decode([.Bool], data)?[0])? }
+fn take_address(data: Vec<u8>) -> blood3.Address fails { blood3.BadData } { blood3.as_address(blood3.decode([.Address], data)?[0])? }
+fn take_text(data: Vec<u8>) -> str fails { blood3.BadData } { blood3.as_text(blood3.decode([.Text], data)?[0])? }
+fn take_word(data: Vec<u8>) -> Vec<u8> fails { blood3.BadData } { blood3.as_bytes(blood3.decode([.Fixed { size: 32 }], data)?[0])? }
+fn got_number(move data: Vec<u8>) -> Option<uint.U256> { let out: Option<uint.U256> = try take_number(data); out }
+fn got_flag(move data: Vec<u8>) -> Option<bool> { let out: Option<bool> = try take_flag(data); out }
+fn got_address(move data: Vec<u8>) -> Option<blood3.Address> { let out: Option<blood3.Address> = try take_address(data); out }
+fn got_text(move data: Vec<u8>) -> Option<str> { let out: Option<str> = try take_text(data); out }
+fn got_word(move data: Vec<u8>) -> Option<Vec<u8>> { let out: Option<Vec<u8>> = try take_word(data); out }
+
+/// A question answered with one number: `ask_number(at, "cost()", [], [])`.
+pub fn ask_number(at: blood3.Address, signature: str, kinds: Vec<blood3.Kind>, values: Vec<blood3.Value>) -> blood3.Read<uint.U256> { blood3.Read { to: at, data: blood3.call_data(signature, kinds, values), answer: got_number } }
+pub fn ask_flag(at: blood3.Address, signature: str, kinds: Vec<blood3.Kind>, values: Vec<blood3.Value>) -> blood3.Read<bool> { blood3.Read { to: at, data: blood3.call_data(signature, kinds, values), answer: got_flag } }
+pub fn ask_address(at: blood3.Address, signature: str, kinds: Vec<blood3.Kind>, values: Vec<blood3.Value>) -> blood3.Read<blood3.Address> { blood3.Read { to: at, data: blood3.call_data(signature, kinds, values), answer: got_address } }
+pub fn ask_text(at: blood3.Address, signature: str, kinds: Vec<blood3.Kind>, values: Vec<blood3.Value>) -> blood3.Read<str> { blood3.Read { to: at, data: blood3.call_data(signature, kinds, values), answer: got_text } }
+/// A question answered with 32 bytes, such as a Merkle root.
+pub fn ask_word(at: blood3.Address, signature: str, kinds: Vec<blood3.Kind>, values: Vec<blood3.Value>) -> blood3.Read<Vec<u8>> { blood3.Read { to: at, data: blood3.call_data(signature, kinds, values), answer: got_word } }
+
+/// `price` for each of `quantity` pieces. `None` if that's more than there are coins.
+pub fn total(price: uint.U256, quantity: u64) -> Option<uint.U256> {
+    let out: Option<uint.U256> = try price.checked_mul(uint.U256.from_u64(quantity))
+    out
+}
+
+/// The number of the newest piece, when they're numbered in order from `first`.
+pub fn newest_of(minted: uint.U256, first: u64) -> Option<uint.U256> {
+    if minted.is_zero() { return .None }
+    .Some(minted.saturating_sub(uint.U256.from_u64(1)).saturating_add(uint.U256.from_u64(first)))
+}
+
+/// A supply too big to mean anything is how contracts say there's no limit.
+pub fn limited(n: uint.U256) -> Option<uint.U256> { if n.is_zero() || n.bit_len() > 63 { .None } else { .Some(n) } }
+
+/// Small numbers from a generated file, as the page counts.
+pub fn widen(n: Option<u64>) -> Option<uint.U256> { if n is .Some(x) { .Some(uint.U256.from_u64(x)) } else { .None } }
+
+/// The other way around. `None` if it doesn't fit, so an amount never changes on the way.
+pub fn narrow(n: uint.U256) -> Option<u64> { if n.bit_len() > 64 { .None } else { .Some(n.to_u64_saturating()) } }
+
+/// Whether 32 bytes are anything but zeros.
+pub fn has_root(r: Vec<u8>) -> bool { for b in r { if b != 0 { return true } }; false }
+
+// Asking the contract in drop.blood. A demo always pretends to be the sample contract.
+
+fn ask_sale(mut link: blood3.Link) -> Option<Sale> { let d = drop(); if d.is_demo() { known.Ours {}.sale(mut link, d.at()) } else { yours().sale(mut link, d.at()) } }
+fn ask_mint(mut link: blood3.Link, s: Sale, who: blood3.Address, quantity: u64, proof: Vec<Vec<u8>>) -> Result<blood3.Write, str> { let d = drop(); if d.is_demo() { known.Ours {}.mint(mut link, d.at(), s, who, quantity, proof) } else { yours().mint(mut link, d.at(), s, who, quantity, proof) } }
+fn ask_shape() -> Shape { if drop().is_demo() { known.Ours {}.shape() } else { yours().shape() } }
+fn ask_count(mut link: blood3.Link, who: blood3.Address) -> Count { let d = drop(); if d.is_demo() { known.Ours {}.minted_by(mut link, d.at(), who) } else { yours().minted_by(mut link, d.at(), who) } }
+/// allowlist.txt, as the contract in use wants it.
+pub fn ask_list(text: str) -> Result<blood3.Allowlist, u64> { if drop().is_demo() { known.Ours {}.read_list(text) } else { yours().read_list(text) } }
+fn ask_trouble(data: Vec<u8>) -> Option<str> { if drop().is_demo() { known.Ours {}.trouble(data) } else { yours().trouble(data) } }
+fn ask_owner(mut link: blood3.Link, id: uint.U256) -> Option<blood3.Address> { let d = drop(); link.get(if d.is_demo() { known.Ours {}.owner_of(d.at(), id) } else { yours().owner_of(d.at(), id) }) }
+fn ask_uri(mut link: blood3.Link, id: uint.U256) -> Option<str> { let d = drop(); link.get(if d.is_demo() { known.Ours {}.token_uri(d.at(), id) } else { yours().token_uri(d.at(), id) }) }
+fn ask_moves(from_: Option<blood3.Address>, to: Option<blood3.Address>) -> blood3.Search<Moved> { let d = drop(); if d.is_demo() { known.Ours {}.moves(d.at(), from_, to) } else { yours().moves(d.at(), from_, to) } }
+fn ask_moved(logs: Vec<blood3.Log>) -> Vec<Moved> { let d = drop(); if d.is_demo() { known.Ours {}.moved(d.at(), logs) } else { yours().moved(d.at(), logs) } }
+
+fn take_royalty(data: Vec<u8>) -> (uint.U256, blood3.Address) fails { blood3.BadData } {
+    let all = blood3.decode([.Address, .Uint { bits: 256 }], data)?
+    (blood3.as_u256(all[1])?, blood3.as_address(all[0])?)
+}
+fn got_royalty(move data: Vec<u8>) -> Option<(uint.U256, blood3.Address)> { let out: Option<(uint.U256, blood3.Address)> = try take_royalty(data); out }
+
+/// The royalty in hundredths of a percent, and who gets it, the way ERC-2981 tells it.
+pub fn ask_royalty(at: blood3.Address) -> blood3.Read<(uint.U256, blood3.Address)> {
+    blood3.Read { to: at, data: blood3.call_data("royaltyInfo(uint256,uint256)", [.Uint { bits: 256 }, .Uint { bits: 256 }], [blood3.of_u64(1), blood3.of_u64(10_000)]), answer: got_royalty }
+}

@@ -1,0 +1,184 @@
+namespace blood3
+
+// Many reads in one call, through the Multicall3 contract. Reads are grouped at the last moment, when they
+// leave for the browser, so pages, pretend answers and tests only ever see single reads.
+//
+// Unless the page says otherwise, a group only asks one contract. Multicall3 makes ordinary calls, one after another, so a contract that's
+// asked first can change things for the ones after it: move a price, say. By itself it can only fool itself.
+
+/// Where Multicall3 lives on almost every chain.
+pub const MULTICALL3: str = "0xca11bde05977b3631167028862be2a173976ca11"
+
+/// The most reads in one group, and the most bytes they can take up together. A group has to fit
+/// what an RPC lets one call spend.
+const MOST_READS: u64 = 40
+const MOST_BYTES: u64 = 16_384
+
+/// How grouping is going on one chain. It's filed under the chain's first RPC.
+struct Group {
+    rpc: str,
+    at: Address,
+    mixed: bool,
+    /// It doesn't work here. Everything goes out alone from now on.
+    off: bool,
+    /// Groups refused in a row.
+    misses: u64,
+    /// Reads from a group that got no answer at all. If one works alone, the group was the problem.
+    doubt: Vec<u64>,
+}
+
+/// The same chain, with its reads grouped through Multicall3. `ethereum` and `sepolia` have it already.
+pub fn Chain.with_multicall(c: Chain, at: str = MULTICALL3) -> Chain { let out = c.clone(); out.multicall = Address.parse(at); out }
+
+/// The same chain, where one group may ask many contracts at once, such as your balance of twenty tokens.
+/// Only for pages that read contracts you trust: one that's asked first could change what the next one answers.
+/// It changes what the page shows, never what anyone signs.
+pub fn Chain.with_mixed_reads(c: Chain) -> Chain { let out = c.clone(); out.mixed = true; out }
+
+fn know_group(mut l: Link, c: Chain) {
+    let .Some(at) = c.multicall else { return }
+    for g in l.groups { if g.rpc == c.rpc { return } }
+    l.groups.push(Group { rpc: c.rpc.clone(), at, mixed: c.mixed, off: false, misses: 0, doubt: [] })
+}
+
+fn pending_at(l: Link, id: u64) -> Option<u64> { for i in 0..l.pending.len() { if l.pending[i].id == id { return .Some(i) } }; .None }
+
+/// Whether this request is a group Blood3 made itself.
+fn is_group(l: Link, c: Call) -> bool { if pending_at(l, c.id) is .Some(i) { return l.pending[i].ask is .Group { .. } }; false }
+
+/// A read that can share a call: who it asks, and what. Only plain ones can.
+fn shareable(l: Link, c: Call) -> Option<(Address, Vec<u8>)> {
+    if c.via != "rpc" || c.method != "eth_call" { return .None }
+    let .Some(i) = pending_at(l, c.id) else { return .None }
+    let .Slot { key } = l.pending[i].ask else { return .None }
+    if l.pending[i].lone { return .None }
+    for s in l.slots { if s.key == key && s.alone { return .None } }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(c.params)
+    let .Some(v) = parsed else { return .None }
+    let first = v.at_view(0)
+    let when = v.at_view(1)
+    let (.Some(form), .Some(block)) = (first, when) else { return .None }
+    if v.len() != 2 || form.len() != 2 || (block.as_str() ?? "") != "latest" { return .None }
+    let (.Some(to), .Some(data)) = (Address.parse(text_at(form, "to")), unhex(text_at(form, "data"))) else { return .None }
+    .Some((to, data))
+}
+
+/// Reads on their way into a group.
+struct Bucket { to: Address, ids: Vec<u64>, singles: Vec<Call>, reads: Vec<Value>, size: u64 }
+
+fn empty_bucket(to: Address) -> Bucket { Bucket { to, ids: [], singles: [], reads: [], size: 0 } }
+
+/// What `calls` go out as.
+fn gather(mut l: Link, calls: Vec<Call>) -> Vec<Call> {
+    let out = calls.clone()
+    for g in 0..l.groups.len() {
+        if l.groups[g].off { continue }
+        let (rpc, at, mixed) = (l.groups[g].rpc.clone(), l.groups[g].at, l.groups[g].mixed)
+        let left: Vec<Call> = []
+        let buckets: Vec<Bucket> = []
+        let made: Vec<Call> = []
+        for c in out {
+            if c.rpc != rpc { left.push(c.clone()); continue }
+            let .Some((to, data)) = shareable(l, c) else { left.push(c.clone()); continue }
+            let more = data.len() + 192
+            if more > MOST_BYTES { left.push(c.clone()); continue }
+            let b: u64 = 0
+            while b < buckets.len() && !mixed && buckets[b].to != to { b += 1 }
+            if b == buckets.len() { buckets.push(empty_bucket(to)) }
+            if buckets[b].ids.len() >= MOST_READS || buckets[b].size + more > MOST_BYTES {
+                made.push(one_group(mut l, rpc, at, buckets[b].ids, buckets[b].singles, buckets[b].reads))
+                buckets[b] = empty_bucket(to)
+            }
+            buckets[b].size += more
+            buckets[b].ids.push(c.id)
+            buckets[b].singles.push(c.clone())
+            buckets[b].reads.push(.Many { v: [.Address { v: to }, .Bool { v: true }, .Bytes { v: data }] })
+        }
+        for b in buckets { if !b.ids.is_empty() { made.push(one_group(mut l, rpc, at, b.ids, b.singles, b.reads)) } }
+        for m in made { left.push(m.clone()) }
+        out = move left
+    }
+    out
+}
+
+/// One call that carries all of `reads`. A group of one is just that read.
+fn one_group(mut l: Link, rpc: str, at: Address, ids: Vec<u64>, singles: Vec<Call>, reads: Vec<Value>) -> Call {
+    if ids.len() < 2 { return singles[0].clone() }
+    let .Some(data) = call_data("aggregate3((address,bool,bytes)[])", [.List { of: [.Tuple { of: [.Address, .Bool, .Bytes] }] }], [.Many { v: reads.clone() }]) else { return singles[0].clone() }
+    let id = l.next_id
+    l.next_id += 1
+    let call = Call { id, via: "rpc", method: "eth_call", params: "[{\"to\":\"${at.lower()}\",\"data\":\"${hex(data)}\"},\"latest\"]", rpc: rpc.clone() }
+    l.pending.push(Pending { id, ask: .Group { ids: ids.clone() }, call: call.clone(), line: route_at(l, rpc), tries: 1, lone: true })
+    call
+}
+
+/// The answers inside a group's answer, in order. `None` marks a read that failed. There have to be exactly `n`,
+/// and together they can't be longer than what was sent.
+fn split_answers(data: [u8], n: u64) -> Vec<Option<Vec<u8>>> fails { BadData } {
+    if size_at(data, 0)? != 32 || size_at(data, 32)? != n { fail BadData {} }
+    let out: Vec<Option<Vec<u8>>> = []
+    let used: u64 = 0
+    for i in 0..n {
+        let at = 64 + size_at(data, 64 + 32 * i)?
+        let good = word_at(data, at)?
+        if good.bit_len() > 1 { fail BadData {} }
+        let from = at + size_at(data, at + 32)?
+        let long = size_at(data, from)?
+        if data.len() - from - 32 < long { fail BadData {} }
+        used += long
+        if used > data.len() { fail BadData {} }
+        out.push(if good.is_zero() { .None } else { .Some(data[from + 32..from + 32 + long].to_vec()) })
+    }
+    out
+}
+
+/// Send one read of a group by itself.
+fn send_alone(mut l: Link, id: u64, tries: u64, always: bool) {
+    let .Some(i) = pending_at(l, id) else { return }
+    l.pending[i].lone = true
+    l.pending[i].tries = tries
+    l.pending[i].line = route_at(l, l.pending[i].call.rpc)
+    let call = l.pending[i].call.clone()
+    if always { if l.pending[i].ask is .Slot { key } { for k in 0..l.slots.len() { if l.slots[k].key == key { l.slots[k].alone = true } } } }
+    l.calls.push(call)
+}
+
+/// A group came back. Each read gets its own answer. One that failed is asked again alone, now and from then on, so
+/// it means what it always did: a group can run out of gas, and the contract sees someone else asking.
+fn take_group(mut l: Link, rpc: str, ids: Vec<u64>, tries: u64, ok: bool, v: std.json.Value) {
+    let g: u64 = 0
+    while g < l.groups.len() && l.groups[g].rpc != rpc { g += 1 }
+    if g >= l.groups.len() { for id in ids { send_alone(mut l, id, 1, true) }; return }
+    if ok {
+        let parts: Option<Vec<Option<Vec<u8>>>> = try split_answers(unhex(v.as_str() ?? "") ?? [], ids.len())
+        let .Some(all) = parts else {
+            // No such contract here, or it isn't Multicall3.
+            l.groups[g].off = true
+            for id in ids { send_alone(mut l, id, 1, false) }
+            return
+        }
+        l.groups[g].misses = 0
+        l.groups[g].doubt = []
+        for i in 0..ids.len() {
+            if all[i] is .Some(bytes) { answer(mut l, ids[i], true, .Str { value: hex(bytes) }) } else { send_alone(mut l, ids[i], 1, true) }
+        }
+        return
+    }
+    if is_busy_rpc(v) {
+        // Asking one by one would only make it worse.
+        for id in ids { if pending_at(l, id) is .Some(i) { l.pending[i].tries = tries }; answer(mut l, id, false, v) }
+        return
+    }
+    if is_outage(v) {
+        l.groups[g].doubt = ids.clone()
+        for id in ids { send_alone(mut l, id, tries, false) }
+        return
+    }
+    // Perhaps one greedy read spoiled it for the rest. Twice in a row is a pattern.
+    l.groups[g].misses += 1
+    if l.groups[g].misses >= 2 { l.groups[g].off = true }
+    for id in ids { send_alone(mut l, id, 1, true) }
+}
+
+/// A read worked alone. If its group had got no answer, groups are what this RPC can't take.
+fn worked_alone(mut l: Link, id: u64) { for g in 0..l.groups.len() { if l.groups[g].doubt.contains(id) { l.groups[g].off = true; l.groups[g].doubt = [] } } }

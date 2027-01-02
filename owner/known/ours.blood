@@ -1,0 +1,85 @@
+/// The owner's side of the sample contract.
+namespace owner
+
+impl Controls for bloodmint.known.Ours {
+    fn can(_c: bloodmint.known.Ours) -> Can {
+        Can { deploy: true, open: true, close: true, open_list: true, price: true, list_price: true, names: true, art: true, hidden: true, lock: true, royalty: true, reserve: true, reserve_to: true, withdraw: true, withdraw_to: true }
+    }
+
+    fn facts(_c: bloodmint.known.Ours, mut link: blood3.Link, at: blood3.Address) -> Option<Facts> {
+        let nft = bloodmint.nft.at(at)
+        let owner = link.get(nft.owner())
+        let phase = link.get(nft.phase())
+        let price = link.get(nft.price())
+        let list_price = link.get(nft.allowlist_price())
+        let root = link.get(nft.merkle_root())
+        let supply = link.get(nft.max_supply())
+        let minted = link.get(nft.total_supply())
+        let about = link.get(nft.contract_uri())
+        let locked = link.get(nft.metadata_locked())
+        let royalty = link.get(nft.royalty_info(uint.U256.from_u64(1), uint.U256.from_u64(10_000)))
+        let holds = link.balance(at)
+        let (.Some(o), .Some(ph), .Some(pr), .Some(lp), .Some(r), .Some(s), .Some(m)) = (owner, phase, price, list_price, root, supply, minted) else { return .None }
+        let (.Some(a), .Some(l), .Some(y), .Some(h)) = (about, locked, royalty, holds) else { return .None }
+        // The collection's own file can be somewhere else, so only a piece that exists shows where the pieces are.
+        let pieces = ""
+        if !m.is_zero() {
+            let .Some(one) = link.get(nft.token_uri(uint.U256.from_u64(1))) else { return .None }
+            pieces = if one.ends_with("/1.json") { one[0..one.len() - 6].clone() } else { "" }
+        }
+        .Some(Facts {
+            owner: o, open: match ph { 0 => .Nobody, 1 => .List, _ => .Everyone }, price: .Some(pr), list_price: .Some(lp), root: .Some(r), supply: .Some(s), minted: .Some(m),
+            // collection.json is in the metadata folder.
+            folder: .Some(a.replace("collection.json", "")), locked: l, pieces, royalty: .Some((y.amount, y.receiver)), holds: h,
+        })
+    }
+
+    fn act(_c: bloodmint.known.Ours, mut _link: blood3.Link, at: blood3.Address, _f: Facts, job: Job) -> Option<blood3.Write> {
+        let nft = bloodmint.nft.at(at)
+        match job {
+            .Close => .Some(nft.set_phase(0)),
+            .OpenList => .Some(nft.set_phase(1)),
+            .OpenAll => .Some(nft.set_phase(2)),
+            .Prices { all, few } => .Some(nft.set_prices(all, few)),
+            .Names { root } => .Some(nft.set_merkle_root(root)),
+            .Art { folder } => .Some(nft.set_base_uri(folder)),
+            .Hidden { file } => .Some(nft.set_hidden_uri(file)),
+            .Lock => .Some(nft.lock_metadata()),
+            .Royalty { to, hundredths } => .Some(nft.set_royalty(to, hundredths)),
+            .Reserve { to, n } => .Some(nft.reserve(to, n)),
+            .Withdraw { to } => .Some(nft.withdraw(to)),
+            _ => .None,
+        }
+    }
+
+    fn most_royalty(_c: bloodmint.known.Ours) -> u64 { MOST_ROYALTY }
+
+    fn refusal(_c: bloodmint.known.Ours, data: Vec<u8>) -> Option<str> {
+        let .Some(r) = bloodmint.nft.reason(data.clone()) else { return .None }
+        match r {
+            .Locked => .Some("The metadata is locked, so it can't change."),
+            .NothingToLock => .Some("Set the metadata folder before you lock it."),
+            .SoldOut => .Some("There aren't that many pieces left."),
+            .BadSetup => .Some("The supply and the limit have to be 1 or more."),
+            .RoyaltyTooHigh => .Some("The royalty can't be more than 10%."),
+            .ZeroAddress => .Some("That address is zero, so the money would be gone."),
+            .CannotRenounce => .Some("This contract always has an owner. Hand it to someone else instead."),
+            .OwnableUnauthorizedAccount { .. } => .Some("This wallet isn't the owner."),
+            _ => .None,
+        }
+    }
+}
+
+/// The most the sample contract takes: 10%. Ones deployed before that limit take more, but this page doesn't ask for it.
+const MOST_ROYALTY: u64 = 1000
+
+/// What the form asks for before the sample contract goes on the chain.
+struct Plan { name: str, symbol: str, supply: uint.U256, limit: uint.U256, proof: Vec<u8>, owner: blood3.Address, price: uint.U256, list_price: uint.U256, root: Vec<u8>, royalty: uint.U256 }
+
+/// The transaction that puts the sample contract on the chain.
+fn bloodmint.known.Ours.launch(code: Vec<u8>, p: Plan) -> blood3.Write {
+    bloodmint.nft.deploy(code, bloodmint.nft.Setup {
+        name: p.name.clone(), symbol: p.symbol.clone(), max_supply: p.supply, max_per_wallet: p.limit, provenance: p.proof.clone(), owner: p.owner, price: p.price, allowlist_price: p.list_price,
+        merkle_root: p.root.clone(), royalty_to: p.owner, royalty: p.royalty,
+    })
+}

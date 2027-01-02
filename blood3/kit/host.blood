@@ -3,7 +3,7 @@ namespace blood3.kit
 /// The only JavaScript. Browsers hand wallets to JavaScript alone, so something has to carry the
 /// messages. It decides nothing: Blood says what to ask and what to show.
 pub const HOST_JS: str = r##"// Made by Blood3. The page itself is page.wasm, written in Blood.
-const root = document.querySelector("#page"), wallets = new Map();
+const root = document.querySelector("#page"), wallets = new Map(), uuids = new Set();
 const store = { get: () => { try { return localStorage.getItem("wallet") } catch { return null } },
   set: (id) => { try { id ? localStorage.setItem("wallet", id) : localStorage.removeItem("wallet") } catch {} } };
 const keep = { get: () => { try { return localStorage.getItem("blood3") ?? "" } catch { return "" } },
@@ -86,8 +86,11 @@ async function askOne({ id, via, wallet, method, params }) {
     return { id, result: await file.text() };
   } catch (e) { return { id, error: failure(e) } }
 }
-function found(id, name, icon, provider) {
-  if (!id || wallets.has(id)) return;
+function found(id, name, icon, provider, uuid) {
+  if (!id || uuids.has(uuid)) return;
+  // Two wallets can claim one name, and only one of them is honest. Show both.
+  while (wallets.has(id)) id += "+";
+  uuids.add(uuid);
   wallets.set(id, provider);
   provider.on?.("accountsChanged", (accounts) => tell({ kind: "accounts", id, accounts }));
   provider.on?.("chainChanged", (chain) => tell({ kind: "chain", id, chain: String(chain) }));
@@ -130,12 +133,12 @@ load().then((ready) => {
   const luck = "0x" + [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
   tell({ kind: "start", host: location.host, page: location.origin + location.pathname, luck, kept });
   addEventListener("eip6963:announceProvider", ({ detail }) => {
-    const { rdns, name, icon } = detail?.info ?? {};
-    if (detail?.provider) found(String(rdns ?? ""), String(name ?? "Wallet"), String(icon ?? ""), detail.provider);
+    const { rdns, name, icon, uuid } = detail?.info ?? {};
+    if (detail?.provider) found(String(rdns ?? ""), String(name ?? "Wallet"), String(icon ?? ""), detail.provider, String(uuid || rdns));
   });
   dispatchEvent(new Event("eip6963:requestProvider"));
   // Older wallets only set window.ethereum.
-  setTimeout(() => { if (!wallets.size && window.ethereum) found("browser", "Browser wallet", "", window.ethereum) }, 300);
+  setTimeout(() => { if (!wallets.size && window.ethereum) found("browser", "Browser wallet", "", window.ethereum, "browser") }, 300);
   let odd = false;
   setInterval(() => { odd = !odd; if (watching || (odd && !document.hidden)) tell({ kind: "tick" }) }, 2000);
 }).catch((e) => {

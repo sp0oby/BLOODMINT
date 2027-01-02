@@ -163,6 +163,18 @@ fn params(v: std.json.Value, key: str, owner: str) -> Vec<Param> fails { CannotB
     out
 }
 
+/// Whether Solidity could have this as a name. Anything else would end up as code in the file this makes.
+fn is_solidity_name(s: str) -> bool {
+    for i in 0..s.len() { if !is_word(s.byte(i)) && s.byte(i) != '$' { return false } }
+    !s.is_empty() && !(s.byte(0) >= '0' && s.byte(0) <= '9')
+}
+
+/// The signature inside a Blood string, where a `$` has to be doubled.
+fn quoted(i: Item) -> str { signature(i).replace("$$", "$$$$") }
+
+/// Fit for one line of a comment.
+fn one_line(s: str) -> str { let out = ""; for c in s.chars() { let u: u32 = c; if is_unseen(u) || u == 0x2028 || u == 0x2029 { out.push("?") } else { out.push_char(c) } }; out }
+
 fn signature(i: Item) -> str {
     let names: Vec<str> = []
     for p in i.inputs { names.push(p.kind.name()) }
@@ -286,7 +298,7 @@ fn kinds_code(all: Vec<Param>) -> str {
 fn call_code(i: Item) -> str {
     let values: Vec<str> = []
     for p in i.inputs { values.push(into_code(p.kind, p.tuple, p.name, 0)) }
-    "blood3.call_data(\"${signature(i)}\", ${kinds_code(i.inputs)}, [${std.text.join(values, ", ")}])"
+    "blood3.call_data(\"${quoted(i)}\", ${kinds_code(i.inputs)}, [${std.text.join(values, ", ")}])"
 }
 
 /// `deploy`, from the constructor.
@@ -363,12 +375,12 @@ fn event_code(i: Item, mut used: Vec<str>) -> str {
         }
         names.push(f.name.clone())
     }
-    out.push("\nfn take_${i.short}_event(log: blood3.Log) -> $name fails { blood3.BadData } {\n    if log.topics.len() != $topic || log.topics[0] != blood3.topic(\"${signature(i)}\") { fail blood3.BadData {} }\n")
+    out.push("\nfn take_${i.short}_event(log: blood3.Log) -> $name fails { blood3.BadData } {\n    if log.topics.len() != $topic || log.topics[0] != blood3.topic(\"${quoted(i)}\") { fail blood3.BadData {} }\n")
     if !plain.is_empty() { out.push("    let all = blood3.decode(${kinds_code(plain)}, log.data)?\n") }
     out.push("$steps    $name { ${std.text.join(names, ", ")} }\n}\n")
     let wants = "c: Contract"
     let marks: Vec<str> = []
-    marks.push(".Some(blood3.topic(\"${signature(i)}\"))")
+    marks.push(".Some(blood3.topic(\"${quoted(i)}\"))")
     for p in i.inputs {
         if !p.indexed { continue }
         let big = match p.kind { .Bytes | .Text | .List { .. } | .Array { .. } | .Tuple { .. } => true, _ => false }
@@ -395,7 +407,7 @@ fn errors_code(errors: Vec<Item>) -> str {
     }
     out.push("}\n\nfn take_reason(data: Vec<u8>) -> Reason fails { blood3.BadData } {\n    if data.len() < 4 { fail blood3.BadData {} }\n    let code = data[0..4].to_vec()\n    let rest = data[4..data.len()].to_vec()\n")
     for i in errors {
-        out.push("    if code == blood3.selector(\"${signature(i)}\") {\n")
+        out.push("    if code == blood3.selector(\"${quoted(i)}\") {\n")
         if i.inputs.is_empty() { out.push("        return .${camel(i.short)}\n    }\n"); continue }
         out.push("        let all = blood3.decode(${kinds_code(i.inputs)}, rest)?\n")
         let names: Vec<str> = []
@@ -410,8 +422,13 @@ fn errors_code(errors: Vec<Item>) -> str {
     out
 }
 
-/// Turn a contract's JSON ABI into a Blood file. Takes a bare ABI, or a file from Foundry or Hardhat.
+fn known_mutability(s: str) -> str { for m in ["view", "pure", "payable", "nonpayable"] { if m == s { return s.clone() } }; "" }
+
+/// Turn a contract's JSON ABI into a Blood file. Takes a bare ABI, a file from Foundry or Hardhat, or lines of
+/// Solidity such as `function price() view returns (uint256)`.
 pub fn bind(json: str, namespace_name: str, source: str) -> str fails { CannotBind } {
+    for part in namespace_name.split(".") { if !is_solidity_name(part) || part.contains("$$") { fail CannotBind { why: "\"$namespace_name\" can't be a namespace" } } }
+    if is_lines(json) { return bind(lines_as_json(json, source)?, namespace_name, source)? }
     let parsed: Option<std.json.Value> = try std.json.Value.parse(json)
     let .Some(root) = parsed else { fail CannotBind { why: "$source isn't JSON" } }
     let abi: Option<std.json.Value> = if root.is_array() { .Some(root.clone()) } else { try root.get("abi") }
@@ -426,15 +443,16 @@ pub fn bind(json: str, namespace_name: str, source: str) -> str fails { CannotBi
             let anonymous = v.get_view("anonymous")
             if anonymous is .Some(b) { if b.as_bool() ?? false { continue } }
             let name = json_text(v, "name")
+            if !is_solidity_name(name) { fail CannotBind { why: "$source has a name in it that Solidity doesn't allow" } }
             let short = snake(name)
             let same: u64 = 1
             for other in items { if other.what == what && snake(other.name) == short { same += 1 } }
             if same > 1 { short = "${short}_$same" }
-            items.push(Item { what, inputs: params(v, "inputs", name)?, outputs: params(v, "outputs", name)?, name, short, mutability: json_text(v, "stateMutability") })
+            items.push(Item { what, inputs: params(v, "inputs", name)?, outputs: params(v, "outputs", name)?, name, short, mutability: known_mutability(json_text(v, "stateMutability")) })
         }
     }
     if items.is_empty() { fail CannotBind { why: "$source has no functions, events or errors" } }
-    let out = "/// Made from $source by Blood3. Don't edit it: run the command again when the contract changes.\nnamespace $namespace_name\n\n/// The contract at one address.\n@derive(Copy, Eq, Show)\npub struct Contract { at: blood3.Address }\n\npub fn at(address: blood3.Address) -> Contract { Contract { at: address } }\n"
+    let out = "/// Made from ${one_line(source)} by Blood3. Don't edit it: run the command again when the contract changes.\nnamespace $namespace_name\n\n/// The contract at one address.\n@derive(Copy, Eq, Show)\npub struct Contract { at: blood3.Address }\n\npub fn at(address: blood3.Address) -> Contract { Contract { at: address } }\n"
     let seen: Vec<str> = []
     for i in items {
         tuples(i.inputs, mut seen, mut out)?

@@ -1,0 +1,68 @@
+/// The sample contract, contracts/src/Mint.sol. nft/nft.blood has its functions, made from its ABI.
+namespace bloodmint.known
+
+pub struct Ours {}
+
+/// The sample contract at the address in drop.blood.
+pub fn bloodmint.Drop.nft(d: bloodmint.Drop) -> bloodmint.nft.Contract { bloodmint.nft.at(d.at()) }
+
+impl bloodmint.Connection for Ours {
+    fn sale(_c: Ours, mut link: blood3.Link, at: blood3.Address) -> Option<bloodmint.Sale> {
+        let nft = bloodmint.nft.at(at)
+        // Ask for everything up front, so it all goes out together.
+        let phase = link.get(nft.phase())
+        let public_price = link.get(nft.price())
+        let list_price = link.get(nft.allowlist_price())
+        let supply = link.get(nft.max_supply())
+        let minted = link.get(nft.total_supply())
+        let limit = link.get(nft.max_per_wallet())
+        let root = link.get(nft.merkle_root())
+        let (.Some(ph), .Some(pp), .Some(lp), .Some(s), .Some(m), .Some(l), .Some(r)) = (phase, public_price, list_price, supply, minted, limit, root) else { return .None }
+        .Some(bloodmint.Sale {
+            open: match ph { 0 => .Nobody, 1 => .List, _ => .Everyone },
+            price: .Some(pp), list_price: if ph == 1 || bloodmint.has_root(r) { .Some(lp) } else { .None },
+            supply: .Some(s), minted: .Some(m), per_wallet: .Some(l), newest: bloodmint.newest_of(m, 1),
+        })
+    }
+
+    fn mint(_c: Ours, mut _link: blood3.Link, at: blood3.Address, s: bloodmint.Sale, _who: blood3.Address, quantity: u64, proof: Vec<Vec<u8>>) -> Result<blood3.Write, str> {
+        let nft = bloodmint.nft.at(at)
+        let n = uint.U256.from_u64(quantity)
+        let .Some(each) = (if s.open == .List { s.list_price } else { s.price }) else { return .Err("The contract didn't say what a piece costs.") }
+        let .Some(cost) = bloodmint.total(each, quantity) else { return .Err("The price is too high to add up.") }
+        .Ok(if s.open == .List { nft.allowlist_mint(n, proof).paying(cost) } else { nft.mint(n).paying(cost) })
+    }
+
+    fn minted_by(_c: Ours, mut link: blood3.Link, at: blood3.Address, who: blood3.Address) -> bloodmint.Count {
+        if link.get(bloodmint.nft.at(at).minted(who)) is .Some(n) { .Is { n } } else { .Waiting }
+    }
+
+    fn trouble(_c: Ours, data: Vec<u8>) -> Option<str> {
+        let .Some(r) = bloodmint.nft.reason(data.clone()) else { return .None }
+        match r {
+            .PhaseClosed => .Some("Minting just closed."),
+            .NotOnAllowlist => .Some("This wallet isn't on the allowlist."),
+            .SoldOut => .Some("There aren't that many left."),
+            .OverWalletLimit => .Some("That's over the limit for one wallet."),
+            .WrongPrice => .Some("The price just changed. Check it and try again."),
+            _ => .None,
+        }
+    }
+}
+
+/// The numbers a pretend sample contract gives.
+pub struct Made { supply: u64, mine: u64, visitor: blood3.Address }
+
+/// What the sample contract would answer, for demo.blood. `None` if the question isn't one of its own.
+pub fn Ours.pretend(call: blood3.Call, at: blood3.Address, made: Made) -> Option<str> {
+    let nft = bloodmint.nft.at(at)
+    let n: u64 = if call.asks(nft.phase()) { 2 }
+        else if call.asks(nft.price()) { 10_000_000_000_000_000 }
+        else if call.asks(nft.allowlist_price()) { 5_000_000_000_000_000 }
+        else if call.asks(nft.max_supply()) { 333 }
+        else if call.asks(nft.total_supply()) { made.supply }
+        else if call.asks(nft.max_per_wallet()) { 5 }
+        else if call.asks(nft.minted(made.visitor)) { made.mine }
+        else { return .None }
+    .Some(blood3.answer_number(n))
+}

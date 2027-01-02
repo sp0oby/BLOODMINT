@@ -50,6 +50,22 @@ pub fn deploy(code: Vec<u8>, s: Setup) -> blood3.Write {
     blood3.create(code, [.Tuple { of: [.Text, .Text, .Uint { bits: 256 }, .Uint { bits: 256 }, .Fixed { size: 32 }, .Address, .Uint { bits: 256 }, .Uint { bits: 256 }, .Fixed { size: 32 }, .Address, .Uint { bits: 96 }] }], [Setup.into_value(s)])
 }
 
+/// `MAX_ROYALTY() view returns (uint96)`
+pub fn Contract.max_royalty(c: Contract) -> blood3.Read<uint.U256> {
+    blood3.Read { to: c.at, data: blood3.call_data("MAX_ROYALTY()", [], []), answer: answer_max_royalty }
+}
+
+fn take_max_royalty(data: Vec<u8>) -> uint.U256 fails { blood3.BadData } {
+    let all = blood3.decode([.Uint { bits: 96 }], data)?
+    let out0 = blood3.as_u256(all[0])?
+    out0
+}
+
+fn answer_max_royalty(move data: Vec<u8>) -> Option<uint.U256> {
+    let out: Option<uint.U256> = try take_max_royalty(data)
+    out
+}
+
 /// `acceptOwnership() nonpayable`
 pub fn Contract.accept_ownership(c: Contract) -> blood3.Write {
     blood3.Write { to: c.at, data: blood3.call_data("acceptOwnership()", [], []), value: uint.U256.ZERO }
@@ -347,9 +363,23 @@ fn answer_provenance(move data: Vec<u8>) -> Option<Vec<u8>> {
     out
 }
 
-/// `renounceOwnership() nonpayable`
-pub fn Contract.renounce_ownership(c: Contract) -> blood3.Write {
-    blood3.Write { to: c.at, data: blood3.call_data("renounceOwnership()", [], []), value: uint.U256.ZERO }
+@derive(Eq, Show)
+pub struct RenounceOwnershipResult {
+}
+
+/// `renounceOwnership() view`
+pub fn Contract.renounce_ownership(c: Contract) -> blood3.Read<RenounceOwnershipResult> {
+    blood3.Read { to: c.at, data: blood3.call_data("renounceOwnership()", [], []), answer: answer_renounce_ownership }
+}
+
+fn take_renounce_ownership(data: Vec<u8>) -> RenounceOwnershipResult fails { blood3.BadData } {
+    let all = blood3.decode([], data)?
+    RenounceOwnershipResult {  }
+}
+
+fn answer_renounce_ownership(move data: Vec<u8>) -> Option<RenounceOwnershipResult> {
+    let out: Option<RenounceOwnershipResult> = try take_renounce_ownership(data)
+    out
 }
 
 /// `reserve(address,uint256) nonpayable`
@@ -651,6 +681,37 @@ pub fn Contract.contract_uri_updated_events(c: Contract, logs: Vec<blood3.Log>) 
     out
 }
 
+/// The event `MetadataLocked()`.
+@derive(Eq, Show)
+pub struct MetadataLocked {
+}
+
+fn take_metadata_locked_event(log: blood3.Log) -> MetadataLocked fails { blood3.BadData } {
+    if log.topics.len() != 1 || log.topics[0] != blood3.topic("MetadataLocked()") { fail blood3.BadData {} }
+    MetadataLocked {  }
+}
+
+fn read_metadata_locked_event(move log: blood3.Log) -> Option<MetadataLocked> {
+    let one: Option<MetadataLocked> = try take_metadata_locked_event(log)
+    one
+}
+
+/// Past `MetadataLocked` events, for `Link.past`. Pass `.None` for a value that can be anything.
+pub fn Contract.metadata_locked_search(c: Contract) -> blood3.Search<MetadataLocked> {
+    blood3.Search { at: c.at, topics: [.Some(blood3.topic("MetadataLocked()"))], read: read_metadata_locked_event }
+}
+
+/// Every `MetadataLocked` event this contract left in `logs`.
+pub fn Contract.metadata_locked_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<MetadataLocked> {
+    let out: Vec<MetadataLocked> = []
+    for log in logs {
+        if log.address != c.at { continue }
+        let one: Option<MetadataLocked> = try take_metadata_locked_event(log)
+        if one is .Some(event) { out.push(event.clone()) }
+    }
+    out
+}
+
 /// The event `MetadataUpdate(uint256)`.
 @derive(Eq, Show)
 pub struct MetadataUpdate {
@@ -829,6 +890,8 @@ pub fn Contract.transfer_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<Trans
 /// The contract's own errors. Get one from `reason`.
 @derive(Eq, Show)
 pub enum Reason {
+    BadSetup,
+    CannotRenounce,
     Erc2981InvalidDefaultRoyalty { numerator: uint.U256, denominator: uint.U256 },
     Erc2981InvalidDefaultRoyaltyReceiver { receiver: blood3.Address },
     Erc2981InvalidTokenRoyalty { token_id: uint.U256, numerator: uint.U256, denominator: uint.U256 },
@@ -850,8 +913,10 @@ pub enum Reason {
     OwnableInvalidOwner { owner: blood3.Address },
     OwnableUnauthorizedAccount { account: blood3.Address },
     PhaseClosed,
+    RoyaltyTooHigh,
     SoldOut,
     WrongPrice,
+    ZeroAddress,
     ZeroQuantity,
 }
 
@@ -859,6 +924,12 @@ fn take_reason(data: Vec<u8>) -> Reason fails { blood3.BadData } {
     if data.len() < 4 { fail blood3.BadData {} }
     let code = data[0..4].to_vec()
     let rest = data[4..data.len()].to_vec()
+    if code == blood3.selector("BadSetup()") {
+        return .BadSetup
+    }
+    if code == blood3.selector("CannotRenounce()") {
+        return .CannotRenounce
+    }
     if code == blood3.selector("ERC2981InvalidDefaultRoyalty(uint256,uint256)") {
         let all = blood3.decode([.Uint { bits: 256 }, .Uint { bits: 256 }], rest)?
         let numerator = blood3.as_u256(all[0])?
@@ -960,11 +1031,17 @@ fn take_reason(data: Vec<u8>) -> Reason fails { blood3.BadData } {
     if code == blood3.selector("PhaseClosed()") {
         return .PhaseClosed
     }
+    if code == blood3.selector("RoyaltyTooHigh()") {
+        return .RoyaltyTooHigh
+    }
     if code == blood3.selector("SoldOut()") {
         return .SoldOut
     }
     if code == blood3.selector("WrongPrice()") {
         return .WrongPrice
+    }
+    if code == blood3.selector("ZeroAddress()") {
+        return .ZeroAddress
     }
     if code == blood3.selector("ZeroQuantity()") {
         return .ZeroQuantity
